@@ -1904,14 +1904,16 @@ def routine_log_order(item):
 def split_logs_since_baseline(state, split, baseline):
     split = as_int(split, 0)
     split_logs = [
-        log
-        for _, log in sorted(
-            ((index, log) for index, log in enumerate(state.get("logs", [])) if as_int(log.get("split")) == split),
-            key=routine_log_order,
-        )
+        (index, log)
+        for index, log in enumerate(state.get("logs", []))
+        if as_int(log.get("split")) == split
     ]
     baseline = min(max(0, as_int(baseline, 0)), len(split_logs))
-    return split_logs[baseline:], baseline
+    # BaselineLogCount is captured from the physical append order. Slice on
+    # that same order before sorting, otherwise a new Week 1 can sort ahead of
+    # the previous version's Week 12 and be discarded as an old log.
+    current_logs = sorted(split_logs[baseline:], key=routine_log_order)
+    return [log for _, log in current_logs], baseline
 
 
 def workout_sessions_from_logs(logs):
@@ -2305,7 +2307,7 @@ def workout_exercise_lookup(routines, split, day_id, replacements=None):
     return exercise_defs
 
 
-def apply_progression(routines, state):
+def apply_progression(routines, state, progress=None):
     one_rms = state["oneRms"]
     logs = state.get("logs", [])
     gym = active_gym(state)
@@ -2313,11 +2315,17 @@ def apply_progression(routines, state):
 
     for split_key, days in result.items():
         split = as_int(split_key)
+        progression_logs = logs
+        if progress is not None:
+            entry = (progress or {}).get(str(split), {})
+            progression_logs, _ = split_logs_since_baseline(
+                state, split, entry.get("baselineLogCount", 0)
+            )
         for day in days:
             for ex in day.get("exercises", []):
                 name = ex.get("name")
                 min_reps, max_reps = parse_reps_range(ex.get("repsRange"))
-                previous = latest_exercise_logs(logs, split, name, day.get("id"))
+                previous = latest_exercise_logs(progression_logs, split, name, day.get("id"))
 
                 if previous:
                     previous_sorted = sorted(previous, key=lambda log: as_int(log.get("setNo")))
@@ -2790,7 +2798,7 @@ def workout_bootstrap():
         "gyms": state.get("gyms", []),
         "activeGymId": state.get("activeGymId"),
         "exerciseDefinitions": load_json(EXERCISE_DEFINITIONS_FILE, {}),
-        "routine": apply_progression(routines, state),
+        "routine": apply_progression(routines, state, progress),
         "status": workout_status_payload(state, routines, progress),
         "routineProgress": progress_payload,
         "twoDayProgram": progress_payload["2"],
@@ -2805,7 +2813,8 @@ def workout_routine():
     username = current_request_username()
     user_id = current_request_user_id()
     state = load_state(username=username, user_id=user_id)
-    return jsonify(apply_progression(routines_for_progress(load_routine_progress(username, user_id)), state))
+    progress = load_routine_progress(username, user_id)
+    return jsonify(apply_progression(routines_for_progress(progress), state, progress))
 
 
 @app.route("/api/workout/status")
@@ -2852,7 +2861,7 @@ def routine_progress():
         "progress": payload,
         "active": payload[normalize_split_key(state["oneRms"].get("activeSplit", 5))],
         "twoDayProgram": payload["2"],
-        "routine": apply_progression(routines, state),
+        "routine": apply_progression(routines, state, progress),
         "status": status_payload,
     })
 

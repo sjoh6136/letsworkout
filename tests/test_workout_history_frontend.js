@@ -8,9 +8,11 @@ const editableSetBadge = html.split(/\r?\n/).find(line => line.includes('Set ${s
 assert(editableSetBadge, 'saved set badge markup');
 assert(!editableSetBadge.includes('수정'), 'editable set badge should not show redundant edit text');
 assert(html.includes('onclick="openSavedLogEditor(${Number(set.sheetRow)})"'), 'saved set badge remains clickable');
-const names = ['isPerformedHistoryLog', 'nextChoiceTarget', 'isBodyweightExercise', 'uniformPerformedSession', 'clampTargetRepsFrontend', 'exerciseSessions','latestExerciseSessionLogs','groupExerciseLogsBySession',
+const names = ['getRoutineProgress','getRoutineDayNumber','getSplitLogsSinceBaseline',
+    'isPerformedHistoryLog', 'nextChoiceTarget', 'isBodyweightExercise', 'uniformPerformedSession', 'clampTargetRepsFrontend', 'exerciseSessions','latestExerciseSessionLogs','groupExerciseLogsBySession',
     'groupReplacementLogsByOriginal','getHistoryGroupsForExercise','calculateExerciseRecords',
     'buildHistoryPointFromGroup','buildExerciseHistoryPoints','formatHistoryDateLabel',
+    'historyScopeValue','parseHistoryScope','chooseHistoryScopeValue','historyScopeLabel',
     'summarizeSessionLogs','setSucceededFrontend','exerciseWeightMeetsTargetFrontend',
     'isAssistedMachineExercise','normalizeExerciseText','parseRepsRangeFrontend'];
 const source = names.map(name => {
@@ -21,6 +23,8 @@ const source = names.map(name => {
 }).join('\n');
 const elements = {'workout-save-state':{hidden:true}};
 const ctx = {oneRms:{activeSplit:2},activeWorkoutMode:'routine',completedLogs:[],replacementLogs:[],
+    routineProgress:{'2':{version:'ver.1',nextVersion:'ver.2',baselineLogCount:0}},
+    twoDayProgram:{version:'ver.1',nextVersion:'ver.2',baselineLogCount:0},
     ASSISTED_MACHINE_EXERCISES:new Set(['머신 딥스','머신 풀업']),
     formatKg:x=>String(Number(x)),roundToHalf:x=>Math.round(x*2)/2,
     document:{getElementById:id=>elements[id]},setTimeout:()=>1,clearTimeout:()=>{}};
@@ -61,4 +65,43 @@ assert.equal(elements['workout-save-state'].hidden,false);
 assert(elements['workout-save-state'].textContent.includes('기기에 보관됨'));
 ctx.showWorkoutSaveState('서버 저장 완료',true);
 assert.equal(elements['workout-save-state'].textContent,'서버 저장 완료');
-console.log('A/B and exact name graph isolation, repeated sessions, progression explanation, save state: PASS');
+
+const setTwoDayProgress = (version, nextVersion, baselineLogCount) => {
+    ctx.routineProgress['2'] = {version,nextVersion,baselineLogCount};
+    ctx.twoDayProgram = {version,nextVersion,baselineLogCount};
+};
+const oldBench=make('플랫 바벨 벤치프레스','Day 2',85,5).map((log,index)=>({...log,
+    date:'2026-11-05',week:12,reps:index===2?4:5,targetReps:5,status:index===2?'FAIL':'SUCCESS'}));
+const currentBench=make('플랫 바벨 벤치프레스','Day 2',85,6).map(log=>({...log,
+    date:'2026-11-12',week:1,targetReps:6}));
+ctx.completedLogs=[...oldBench,...currentBench];
+setTwoDayProgress('ver.2','ver.1',oldBench.length);
+const oldBenchGroups=ctx.getHistoryGroupsForExercise('플랫 바벨 벤치프레스','Day 2','ver.1');
+const currentBenchGroups=ctx.getHistoryGroupsForExercise('플랫 바벨 벤치프레스','Day 2','ver.2');
+assert.equal(oldBenchGroups.length,1);
+assert.equal(oldBenchGroups[0].routineVersion,'ver.1');
+assert.equal(currentBenchGroups.length,1);
+assert.equal(currentBenchGroups[0].routineVersion,'ver.2');
+assert.equal(ctx.latestExerciseSessionLogs('플랫 바벨 벤치프레스','Day 2')[0].date,'2026-11-12');
+assert.equal(ctx.calculateExerciseRecords('플랫 바벨 벤치프레스','Day 2','ver.1').bestReps,'85×5');
+assert.equal(ctx.calculateExerciseRecords('플랫 바벨 벤치프레스','Day 2','ver.2').bestReps,'85×6');
+assert(ctx.historyScopeLabel('ver.1','Day 2').includes('ver.1 · Day 2'));
+
+const oldSquat=make('백 스쿼트','Day 1',100,8).map(log=>({...log,date:'2026-11-06',week:12}));
+ctx.completedLogs=[...oldSquat];
+setTwoDayProgress('ver.2','ver.1',oldSquat.length);
+const movedGroups=ctx.getHistoryGroupsForExercise('백 스쿼트','Day 1','ver.1');
+assert.equal(movedGroups.length,1);
+assert.equal(ctx.getHistoryGroupsForExercise('백 스쿼트','Day 3','ver.2').length,0);
+assert.equal(ctx.latestExerciseSessionLogs('백 스쿼트','Day 1').length,0);
+const currentScope=ctx.historyScopeValue('ver.2','Day 3');
+assert.equal(ctx.chooseHistoryScopeValue(currentScope,movedGroups),ctx.historyScopeValue('ver.1','Day 1'));
+
+const oldWeek12={...oldSquat[0],exercise:'이전 버전',week:12,day:'Day 4'};
+const currentWeek1={...oldSquat[0],exercise:'현재 버전',week:1,day:'Day 1'};
+const otherSplit={...oldSquat[0],exercise:'다른 분할',split:5};
+ctx.completedLogs=[otherSplit,oldWeek12,currentWeek1];
+setTwoDayProgress('ver.2','ver.1',1);
+assert.deepEqual(Array.from(ctx.getSplitLogsSinceBaseline(2),log=>log.exercise),['현재 버전']);
+
+console.log('version/day history isolation, exact names, baseline boundary, progression explanation, save state: PASS');

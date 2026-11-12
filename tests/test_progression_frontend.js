@@ -23,6 +23,7 @@ const ctx = {
     ASSISTED_MACHINE_EXERCISES: new Set(['머신 딥스', '머신 풀업']),
     findExerciseTemplate: (name, ex) => ({ ...ex, name }),
     latestExerciseSessionLogs: () => ctx.logs,
+    getRoutineProgress: () => ({version:'ver.1',nextVersion:'ver.2',baselineLogCount:0}),
     formatPreviousCell: () => '-', formatIntensityCell: () => '-',
     setSwipeDeleteState: () => {}, bindSetSwipeDelete: () => {},
     oneRms: { activeSplit: 2 }, routineData: {}, currentDayId: "Day 3", activeWorkoutMode: "routine",

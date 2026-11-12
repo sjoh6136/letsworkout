@@ -3319,7 +3319,7 @@
                 </div>
                 <button class="close-btn" type="button" onclick="closeExerciseHistory()">×</button>
             </div>
-            <label for="history-day-select">운동일</label>
+            <label for="history-day-select">버전 · 운동일</label>
             <select id="history-day-select" onchange="renderExerciseHistory()"></select>
             <p id="history-target-reason" style="white-space:pre-line;font-size:12px;line-height:1.6;color:var(--text-muted)"></p>
             <div class="history-record-grid">
@@ -4795,9 +4795,11 @@
         function getSplitLogsSinceBaseline(split = oneRms.activeSplit) {
             const activeSplit = parseInt(split, 10) || oneRms.activeSplit;
             const baseline = parseInt(getRoutineProgress(activeSplit).baselineLogCount, 10) || 0;
-            return (completedLogs || [])
+            const splitLogs = (completedLogs || [])
                 .map((log, index) => ({ log, index }))
-                .filter(item => parseInt(item.log.split, 10) === activeSplit)
+                .filter(item => parseInt(item.log.split, 10) === activeSplit);
+            return splitLogs
+                .slice(Math.min(Math.max(0, baseline), splitLogs.length))
                 .sort((a, b) => {
                     const dateCompare = String(a.log.date || "").localeCompare(String(b.log.date || ""));
                     if (dateCompare) return dateCompare;
@@ -4807,8 +4809,7 @@
                     if (dayCompare) return dayCompare;
                     return a.index - b.index;
                 })
-                .map(item => item.log)
-                .slice(baseline);
+                .map(item => item.log);
         }
 
         function getWorkoutSessionsFromLogs(logs = []) {
@@ -7012,17 +7013,32 @@
             };
         }
 
-        function exerciseSessions(name, dayId = null) {
+        function exerciseSessions(name, dayId = null, routineVersion = null) {
             const split = activeWorkoutMode === "free" ? 0 : parseInt(oneRms.activeSplit);
+            const progress = split === 2 ? getRoutineProgress(2) : {};
+            const baseline = Math.max(0, parseInt(progress.baselineLogCount, 10) || 0);
+            const currentVersion = String(progress.version || "ver.1");
+            const previousVersion = String(progress.nextVersion || (currentVersion === "ver.1" ? "ver.2" : "ver.1"));
             const sessions = [];
             let lastKey = null;
             let lastSet = 0;
+            let splitRowIndex = 0;
             (completedLogs || []).forEach(log => {
-                if (parseInt(log.split) !== split || log.exercise !== name || !log.date
+                if (parseInt(log.split) !== split) return;
+                const logVersion = split === 2
+                    ? (splitRowIndex >= baseline ? currentVersion : previousVersion)
+                    : "";
+                splitRowIndex += 1;
+                if (log.exercise !== name || !log.date
+                    || (routineVersion != null && logVersion !== routineVersion)
                     || (dayId != null && String(log.day || "") !== String(dayId))) return;
                 const key = JSON.stringify([log.date, parseInt(log.week) || 1, log.day, log.submissionId || ""]);
                 const setNo = parseInt(log.setNo) || 1;
-                if (key !== lastKey || setNo <= lastSet) sessions.push([]);
+                if (key !== lastKey || setNo <= lastSet) {
+                    const session = [];
+                    session.routineVersion = logVersion;
+                    sessions.push(session);
+                }
                 sessions[sessions.length - 1].push(log);
                 lastKey = key;
                 lastSet = setNo;
@@ -7032,8 +7048,12 @@
                 .map(session => session.logs);
         }
 
-        function latestExerciseSessionLogs(name, dayId = null) {
-            return exerciseSessions(name, dayId)[0] || [];
+        function latestExerciseSessionLogs(name, dayId = null, routineVersion = undefined) {
+            const split = activeWorkoutMode === "free" ? 0 : parseInt(oneRms.activeSplit);
+            const version = routineVersion === undefined && split === 2
+                ? String(getRoutineProgress(2).version || "ver.1")
+                : routineVersion;
+            return exerciseSessions(name, dayId, version)[0] || [];
         }
 
         function exerciseAlreadyInSession(name, exceptIndex = null) {
@@ -7164,14 +7184,15 @@
             return ex;
         }
 
-        function groupExerciseLogsBySession(name, dayId = null) {
-            return exerciseSessions(name, dayId).map(logs => ({
+        function groupExerciseLogsBySession(name, dayId = null, routineVersion = null) {
+            return exerciseSessions(name, dayId, routineVersion).map(logs => ({
                 date: logs[0].date, week: logs[0].week, day: logs[0].day,
-                logs, exercise: name, replacement: false
+                logs, exercise: name, replacement: false,
+                routineVersion: logs.routineVersion || ""
             }));
         }
 
-        function groupReplacementLogsByOriginal(name, dayId = null) {
+        function groupReplacementLogsByOriginal(name, dayId = null, routineVersion = null) {
             const split = activeWorkoutMode === "free" ? 0 : parseInt(oneRms.activeSplit);
             const groups = {};
             (replacementLogs || []).forEach(item => {
@@ -7198,6 +7219,7 @@
             return Object.values(groups).map(group => {
                 const sessions = exerciseSessions(group.exercise, group.day).filter(logs =>
                     logs[0].date === group.date && Number(logs[0].week) === Number(group.week));
+                group.routineVersion = sessions[0]?.routineVersion || "";
                 if (sessions.length === 1) {
                     const point = buildHistoryPointFromGroup({ ...group, replacement: false, logs: sessions[0] });
                     if (point) Object.assign(group, { bestWeight: point.weight, estimatedOneRm: point.oneRm,
@@ -7207,13 +7229,14 @@
                     group.summary = `${group.summary} (교체 당시 요약)`;
                 }
                 return group;
-            }).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+            }).filter(group => routineVersion == null || group.routineVersion === routineVersion)
+                .sort((a, b) => String(b.date).localeCompare(String(a.date)));
         }
 
-        function getHistoryGroupsForExercise(name, dayId = null) {
+        function getHistoryGroupsForExercise(name, dayId = null, routineVersion = null) {
             return [
-                ...groupExerciseLogsBySession(name, dayId),
-                ...groupReplacementLogsByOriginal(name, dayId)
+                ...groupExerciseLogsBySession(name, dayId, routineVersion),
+                ...groupReplacementLogsByOriginal(name, dayId, routineVersion)
             ].sort((a, b) => String(b.date).localeCompare(String(a.date)));
         }
 
@@ -7252,8 +7275,8 @@
             return Number(log.rpe) > 0;
         }
 
-        function calculateExerciseRecords(name, dayId = null) {
-            const logs = exerciseSessions(name, dayId).flat().filter(log => isPerformedHistoryLog(log)
+        function calculateExerciseRecords(name, dayId = null, routineVersion = null) {
+            const logs = exerciseSessions(name, dayId, routineVersion).flat().filter(log => isPerformedHistoryLog(log)
                 && (parseFloat(log.weight) || 0) > 0 && (parseInt(log.reps) || 0) > 0);
             if (!logs.length) {
                 return { bestWeight: "-", bestReps: "-", estimatedOneRm: "-" };
@@ -7314,8 +7337,8 @@
             };
         }
 
-        function buildExerciseHistoryPoints(name, dayId = null) {
-            return getHistoryGroupsForExercise(name, dayId)
+        function buildExerciseHistoryPoints(name, dayId = null, routineVersion = null) {
+            return getHistoryGroupsForExercise(name, dayId, routineVersion)
                 .map(buildHistoryPointFromGroup)
                 .filter(point => point && (point.weight > 0 || point.oneRm > 0 || point.volume > 0))
                 .slice(0, 5)
@@ -7461,6 +7484,36 @@
             chooseExerciseRestSeconds(seconds);
         }
 
+        function historyScopeValue(routineVersion, dayId) {
+            return JSON.stringify([String(routineVersion || ""), String(dayId || "")]);
+        }
+
+        function parseHistoryScope(value) {
+            try {
+                const [routineVersion, dayId] = JSON.parse(value);
+                return { routineVersion: String(routineVersion || ""), dayId: String(dayId || "") };
+            } catch (error) {
+                return { routineVersion: "", dayId: String(value || "") };
+            }
+        }
+
+        function chooseHistoryScopeValue(currentScope, groups) {
+            const current = parseHistoryScope(currentScope);
+            const hasCurrentHistory = (groups || []).some(group =>
+                String(group.routineVersion || "") === current.routineVersion
+                && String(group.day || "") === current.dayId);
+            if (hasCurrentHistory || !(groups || []).length) return currentScope;
+            const latest = groups[0];
+            return historyScopeValue(latest.routineVersion, latest.day);
+        }
+
+        function historyScopeLabel(routineVersion, dayId, dayName = "") {
+            const parts = [];
+            if (routineVersion) parts.push(routineVersion);
+            parts.push(dayName || dayId || "기록");
+            return parts.join(" · ");
+        }
+
         function openExerciseHistory(exIdx) {
             const dayObj = getActiveWorkoutDayObj();
             const ex = dayObj?.exercises?.[exIdx];
@@ -7470,38 +7523,58 @@
             historySourceExercise = ex;
             historyChartMetric = "weight";
             const dayId = activeWorkoutMode === "free" ? "Free Workout" : currentDayId;
-            const days = new Map([[dayId, dayObj.name || dayId]]);
+            const split = activeWorkoutMode === "free" ? 0 : parseInt(oneRms.activeSplit, 10);
+            const currentVersion = split === 2 ? String(getRoutineProgress(2).version || "ver.1") : "";
+            const currentScope = historyScopeValue(currentVersion, dayId);
+            const scopes = new Map([[currentScope, historyScopeLabel(currentVersion, dayId, dayObj.name || dayId)]]);
             if (activeWorkoutMode !== "free") {
                 (routineData[String(oneRms.activeSplit)] || []).forEach(day => {
-                    if (day.exercises.some(item => item.name === ex.name)) days.set(day.id, day.name || day.id);
+                    if (day.exercises.some(item => item.name === ex.name)) {
+                        const scope = historyScopeValue(currentVersion, day.id);
+                        scopes.set(scope, historyScopeLabel(currentVersion, day.id, day.name || day.id));
+                    }
                 });
             }
-            getHistoryGroupsForExercise(ex.name).forEach(group => {
-                if (!days.has(group.day)) days.set(group.day, group.day);
+            const groups = getHistoryGroupsForExercise(ex.name);
+            groups.forEach(group => {
+                const scope = historyScopeValue(group.routineVersion, group.day);
+                if (!scopes.has(scope)) {
+                    scopes.set(scope, historyScopeLabel(group.routineVersion, group.day));
+                }
             });
             const select = document.getElementById("history-day-select");
-            select.replaceChildren(...Array.from(days, ([id, name]) => new Option(name, id)));
-            select.value = dayId;
+            select.replaceChildren(...Array.from(scopes, ([id, name]) => new Option(name, id)));
+            select.value = chooseHistoryScopeValue(currentScope, groups);
             renderExerciseHistory();
             scheduleActiveWorkoutHeaderSpaceUpdate();
             document.getElementById("exercise-history-overlay").classList.add("active");
         }
 
         function renderExerciseHistory() {
-            const dayId = document.getElementById("history-day-select").value;
-            const ex = activeWorkoutMode === "free" || dayId === currentDayId ? historySourceExercise
+            const scope = parseHistoryScope(document.getElementById("history-day-select").value);
+            const dayId = scope.dayId;
+            const split = activeWorkoutMode === "free" ? 0 : parseInt(oneRms.activeSplit, 10);
+            const currentVersion = split === 2 ? String(getRoutineProgress(2).version || "ver.1") : "";
+            const isCurrentVersion = split !== 2 || scope.routineVersion === currentVersion;
+            const ex = !isCurrentVersion ? null
+                : activeWorkoutMode === "free" || dayId === currentDayId ? historySourceExercise
                 : (routineData[String(oneRms.activeSplit)] || []).find(day => day.id === dayId)?.exercises.find(item => item.name === activeHistoryExerciseName);
             const name = activeHistoryExerciseName;
             document.getElementById("history-exercise-title").innerText = name;
             document.getElementById("history-exercise-subtitle").innerText = ex
-                ? `목표 ${formatKg(getTargetWeightForExercise(ex))}kg × ${ex.targetReps}회` : "선택한 운동일의 기록";
-            document.getElementById("history-target-reason").innerText = ex ? describeProgression(ex, dayId) : "현재 루틴에 없는 종목입니다.";
-            activeHistoryPoints = buildExerciseHistoryPoints(name, dayId);
+                ? `목표 ${formatKg(getTargetWeightForExercise(ex))}kg × ${ex.targetReps}회`
+                : `${historyScopeLabel(scope.routineVersion, dayId)} 과거 기록`;
+            document.getElementById("history-target-reason").innerText = ex
+                ? describeProgression(ex, dayId)
+                : scope.routineVersion && scope.routineVersion !== currentVersion
+                    ? `${scope.routineVersion} 기록입니다. 현재 ${currentVersion} 점진적 과부하 목표에는 반영되지 않습니다.`
+                    : "현재 루틴에 없는 종목입니다.";
+            activeHistoryPoints = buildExerciseHistoryPoints(name, dayId, scope.routineVersion || null);
             setHistoryMetric(historyChartMetric);
 
             const list = document.getElementById("history-session-list");
             list.innerHTML = "";
-            const groups = getHistoryGroupsForExercise(name, dayId).slice(0, 5);
+            const groups = getHistoryGroupsForExercise(name, dayId, scope.routineVersion || null).slice(0, 5);
             if (!groups.length) {
                 const empty = document.createElement("div");
                 empty.className = "history-item";
@@ -7515,14 +7588,14 @@
                         <time>${group.date}</time>
                         <div>
                             <strong>${summarizeHistoryGroup(group)}</strong>
-                            <span class="${group.replacement ? "replacement-note" : ""}">${summarizeSessionMeta(group)}</span>
+                            <span class="${group.replacement ? "replacement-note" : ""}">${historyScopeLabel(group.routineVersion, group.day)} · ${summarizeSessionMeta(group)}</span>
                         </div>
                     `;
                     list.appendChild(item);
                 });
             }
 
-            const records = calculateExerciseRecords(name, dayId);
+            const records = calculateExerciseRecords(name, dayId, scope.routineVersion || null);
             document.getElementById("history-best-weight").innerText = records.bestWeight;
             document.getElementById("history-best-reps").innerText = records.bestReps;
             document.getElementById("history-estimated-1rm").innerText = records.estimatedOneRm;

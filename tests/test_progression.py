@@ -13,7 +13,8 @@ FUNCTIONS = {"progression_session_succeeded", "uniform_performed_session", "as_f
              "active_gym", "is_dumbbell_exercise", "is_bodyweight_exercise", "is_barbell_exercise", "round_to_step", "resolve_equipment_weight",
              "get_increment", "is_assisted_machine_exercise", "weight_meets_target",
              "progression_target_weight", "latest_exercise_logs", "log_checked",
-             "set_succeeded", "log_performed", "next_progression_sets", "apply_progression", "normalize_logs", "duplicate_exercise_sets", "workout_sessions_from_logs", "routine_exercise_lookup", "workout_exercise_lookup"}
+             "set_succeeded", "log_performed", "next_progression_sets", "apply_progression", "normalize_logs", "duplicate_exercise_sets", "workout_sessions_from_logs", "routine_exercise_lookup", "workout_exercise_lookup",
+             "day_number", "routine_log_order", "split_logs_since_baseline"}
 DEFS = json.loads((ROOT / "data/exercise_definitions.json").read_text(encoding="utf-8-sig"))
 NS = {"copy": copy, "math": math, "re": re,
       "session_choice": session_choice, "choice_succeeded": choice_succeeded,
@@ -289,6 +290,48 @@ class ProgressionTests(unittest.TestCase):
         self.assertEqual(ex["targetWeight"], 9)
         self.assertEqual(ex["progressionSets"][2]["weight"], 9)
         self.assertNotIn("progressionSets", self.ex)
+
+    def test_version_baseline_excludes_previous_program_from_progression(self):
+        ex = {"name": "플랫 바벨 벤치프레스", "sets": 3, "repsRange": "6-8",
+              "rpeTarget": 8, "defaultWeight": 85}
+        old_logs = []
+        for set_no, reps in enumerate([5, 5, 4], 1):
+            old_logs.append({"date": "2026-11-05", "split": 2, "week": 12, "day": "Day 2",
+                             "exercise": ex["name"], "setNo": set_no, "weight": 85,
+                             "targetWeight": 85, "reps": reps, "targetReps": 5,
+                             "rpe": 7 if set_no < 3 else 8,
+                             "status": "SUCCESS" if set_no < 3 else "FAIL"})
+        state = {"oneRms": {}, "gyms": [self.gym], "logs": old_logs}
+        routine = {"2": [{"id": "Day 2", "exercises": [ex]}]}
+        progress = {"2": {"baselineLogCount": len(old_logs)}}
+
+        generated = NS["apply_progression"](routine, state, progress)["2"][0]["exercises"][0]
+        self.assertEqual((generated["targetWeight"], generated["targetReps"]), (85, 6))
+        self.assertIsNone(generated["previousLog"])
+        self.assertEqual(generated["previousSets"], [])
+
+        for set_no, reps in enumerate([6, 6, 5], 1):
+            state["logs"].append({"date": "2026-11-12", "split": 2, "week": 1, "day": "Day 2",
+                                  "exercise": ex["name"], "setNo": set_no, "weight": 85,
+                                  "targetWeight": 85, "reps": reps, "targetReps": 6,
+                                  "rpe": 8, "status": "SUCCESS" if set_no < 3 else "FAIL"})
+        generated = NS["apply_progression"](routine, state, progress)["2"][0]["exercises"][0]
+        self.assertEqual([(item["weight"], item["reps"]) for item in generated["progressionSets"]],
+                         [(85, 6)] * 3)
+        self.assertEqual(generated["previousLog"]["date"], "2026-11-12")
+
+    def test_version_baseline_slices_append_order_before_week_sort(self):
+        old = {"date": "2026-11-10", "split": 2, "week": 12, "day": "Day 4",
+               "exercise": "이전 버전", "setNo": 1}
+        current = {"date": "2026-11-10", "split": 2, "week": 1, "day": "Day 1",
+                   "exercise": "현재 버전", "setNo": 1}
+        other_split = {"date": "2026-11-10", "split": 5, "week": 1, "day": "Day 1",
+                       "exercise": "다른 분할", "setNo": 1}
+        logs, baseline = NS["split_logs_since_baseline"](
+            {"logs": [other_split, old, current]}, 2, 1
+        )
+        self.assertEqual(baseline, 1)
+        self.assertEqual([log["exercise"] for log in logs], ["현재 버전"])
 
     def test_every_routine_exercise_keeps_weight_during_reps_progression(self):
         routines = json.loads((ROOT / "data/routines.json").read_text(encoding="utf-8-sig"))
