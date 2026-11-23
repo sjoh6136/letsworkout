@@ -117,12 +117,12 @@ The app uses double progression.
 - Completed-set and volume statistics count performed sets independently of progression SUCCESS/FAIL. For historical A:M rows use positive RPE as the completion proxy; do not rewrite records.
 - New regular-workout submissions include `progressionChoices` for every exercise. Keep the original recommendation, chosen common baseline, and actual performed values separate.
 - Show `다음 루틴에도 반영` when weight/reps change. Easier load defaults OFF, harder load defaults ON (assisted machines invert the weight comparison). Same-weight fewer reps defaults OFF. Preserve a manual choice.
-- ON uses the displayed new baseline: all required sets must meet its weight/reps and RPE limit. Success advances once; failure, missing sets, or excessive RPE retries that new baseline. ON alone never means success.
+- ON uses the displayed new baseline: required base set numbers `1..sets` must exist exactly once and all meet its weight/reps and RPE limit. Success advances once; failure, missing/duplicate base sets, or excessive RPE retries that new baseline. ON alone never means success. User-added sets still count toward performed volume and history, but must not create, change, lock, or decide the progression choice.
 - OFF treats the session as failed for progression and retains the original recommendation. Unchanged sessions use strict original-goal success checks.
-- Freeze the candidate rep baseline when checking a set or choosing the toggle. Later actual failed reps must not overwrite it. Weight input edits continue updating the candidate weight while preserving ON/OFF, including after choosing the toggle (2026-10-30). The displayed baseline can also be edited explicitly.
-- Store choices in shared `Workout_Progression_Choices`, keyed by normalized username and submission ID, with the exact log row range and split/week/day. Keep Workout_Logs A:M unchanged. Save logs, choices, submission marker and replacements in one Sheets batch.
-- Do not silently fall back to old progression when choice loading fails. Replays of a submission must not duplicate logs; a changed payload under the same ID must be rejected.
-- Existing sessions without choice metadata keep the legacy behavior below. Do not backfill or rewrite historical logs.
+- Freeze the candidate rep baseline when checking a base set or choosing the toggle. Later actual failed reps must not overwrite it. Weight input edits continue updating the candidate weight while preserving ON/OFF, including after choosing the toggle (2026-10-30). Valid rep input must update the unlocked candidate before draft persistence, so a page hide/restore cannot save row reps with stale choice metadata. The displayed baseline can also be edited explicitly.
+- Store choices in shared `Workout_Progression_Choices`, keyed by normalized username and submission ID, with the exact log row range, split/week/day, and 2-split routine cycle identity. Keep Workout_Logs A:M unchanged. Save logs, choices, submission marker and replacements in one Sheets batch.
+- Do not silently fall back to old progression when choice loading fails. A regular session from the choice-metadata era with missing or partial metadata must freeze the prior common target and expose a repair warning; only true pre-choice legacy sessions use the old rules. Replays of a submission must not duplicate logs; a changed payload under the same ID must be rejected.
+- Sessions saved before the choice-metadata enforcement marker keep the legacy behavior below. Do not backfill or rewrite historical logs.
 
 ### Legacy sessions without choice metadata
 
@@ -421,7 +421,8 @@ For routine changes, verify the live API contains the new exercise names and no 
 
 - 2026-11-02: New account usernames accept only English letters (at least 2); preserve login compatibility for existing accounts.
 - Personal records and history graph weight/estimated 1RM exclude unchecked sets. Completed progression failures remain eligible; legacy rows use positive RPE as the completion proxy.
-- Weekly set totals exclude the active split's pre-reset rows using its saved baselineLogCount, including same-day restarts. This filter is for statistics, not progression history.
+- Weekly set totals and W/D position exclude the active split's pre-reset rows using its saved baselineLogCount, including same-day restarts. This baseline is for statistics and schedule position, never progression history. Two-split progression/history isolation uses the saved routine cycle identity; same-version W1D1 restart must retain the prior target.
+- A 2-split active-workout draft owns the routine version/cycle captured when it started. Restore and finish with that identity even if the home screen later switches versions; validate it against saved cycles and use that version's exercise definitions.
 - 2026-11-05: An unlocked automatic next-routine choice must be reconciled after deleting an added set. Weight input updates the choice on `input`, before draft persistence, so a background/pagehide save cannot preserve a stale displayed baseline.
 - Routine version/reset writes are authoritative only after Google Sheets succeeds. Return a retryable error and let the frontend roll back its optimistic UI on a disconnected or failed write.
 

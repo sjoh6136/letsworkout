@@ -3,7 +3,7 @@ const vm = require('vm');
 const assert = require('assert');
 const path = require('path');
 const html = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/index.html'), 'utf8');
-const names = ['nextChoiceTarget', 'isBodyweightExercise', 'uniformPerformedSession', 'getTargetWeightForExercise', 'normalizeExerciseText', 'isDumbbellExerciseName',
+const names = ['normalizedVersionCycles', 'cycleForSplitLog', 'baseProgressionLogs', 'nextChoiceTarget', 'isBodyweightExercise', 'uniformPerformedSession', 'getTargetWeightForExercise', 'normalizeExerciseText', 'isDumbbellExerciseName',
     'isBarbellExerciseName', 'getExerciseIncrementFrontend', 'isAssistedMachineExercise',
     'exerciseWeightMeetsTargetFrontend', 'getProgressedWeightFrontend', 'setSucceededFrontend',
     'logSucceededFrontend', 'parseRepsRangeFrontend', 'clampTargetRepsFrontend',

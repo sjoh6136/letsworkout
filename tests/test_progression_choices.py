@@ -4,8 +4,8 @@ import json
 import time
 import unittest
 from pathlib import Path
-from progression_choices import (TAB, HEADER, atomic_save, attach_choices,
-                                 load_choices, validate_choices)
+from progression_choices import (TAB, HEADER, SCHEMA_SUBMISSION_ID, atomic_save,
+                                 attach_choices, load_choices, validate_choices)
 from test_progression import NS
 from workout_log_edits import edited_row
 
@@ -144,6 +144,26 @@ class ChoicesTests(unittest.TestCase):
         self.choice["weight"] = 9
         with self.assertRaises(ValueError):
             atomic_save(store, self.logs, self.choices(), self.submission, "alice")
+
+    def test_schema_marker_survives_sheet_trailing_cell_trimming(self):
+        store = FakeStore()
+        atomic_save(store, self.logs, self.choices(), self.submission, "alice")
+        marker = store.sheets[TAB].rows[1]
+        self.assertEqual((marker[1], marker[9]), (SCHEMA_SUBMISSION_ID, "schema-v2"))
+        trimmed = [cell for cell in marker]
+        while trimmed and trimmed[-1] == "":
+            trimmed.pop()
+        self.assertEqual(len(trimmed), 10)
+
+        missing = [{**self.logs[0], "sheetRow": int(marker[6]), "split": 2}]
+        attach_choices(missing, [marker], "alice")
+        self.assertTrue(missing[0]["progressionChoiceMissing"])
+
+    def test_schema_marker_id_cannot_be_used_as_submission(self):
+        store = FakeStore()
+        with self.assertRaises(ValueError):
+            atomic_save(store, self.logs, self.choices(),
+                        {**self.submission, "id": SCHEMA_SUBMISSION_ID}, "alice")
 
     def test_reject_invalid_and_missing_choices(self):
         for value in (None, {}, {self.name: {}}, {self.name: {**self.choice, "weight": float("nan")}}):

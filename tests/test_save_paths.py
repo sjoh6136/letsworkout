@@ -1,18 +1,43 @@
 import ast
 import copy
 import runpy
+import sys
+import types
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ast.parse((ROOT / "serve.py").read_text(encoding="utf-8-sig"))
 store_class = next(n for n in SOURCE.body if isinstance(n, ast.ClassDef) and n.name == "GoogleSheetsStore")
 selected = [n for n in store_class.body if isinstance(n, ast.Assign) or
-            isinstance(n, ast.FunctionDef) and n.name in {"ensure_shared_workout_tabs", "ensure_user_tabs", "sheet_actor"}]
-namespace = {"normalize_username": lambda name: str(name).lower()}
+            isinstance(n, ast.FunctionDef) and n.name in {"worksheet", "ensure_shared_workout_tabs", "ensure_user_tabs", "sheet_actor"}]
+namespace = {"normalize_username": lambda name: str(name).lower(),
+             "as_int": lambda value, default=0: int(value) if str(value).strip() else default}
 exec(compile(ast.fix_missing_locations(ast.Module(body=[ast.ClassDef(name="Store", bases=[], keywords=[], body=selected, decorator_list=[])], type_ignores=[])), "store", "exec"), namespace)
 
 class SavePathsTests(unittest.TestCase):
+    def test_existing_routine_progress_sheet_expands_before_new_columns(self):
+        class Worksheet:
+            row_count = 100
+            col_count = 7
+            def __init__(self):
+                self.resize_calls = []
+            def resize(self, **kwargs):
+                self.resize_calls.append(kwargs)
+                self.row_count = kwargs.get("rows", self.row_count)
+                self.col_count = kwargs.get("cols", self.col_count)
+        sheet = Worksheet()
+        store = namespace["Store"]()
+        store._worksheets = {}
+        store.spreadsheet = types.SimpleNamespace(worksheet=lambda title: sheet)
+        fake_gspread = types.SimpleNamespace(exceptions=types.SimpleNamespace(WorksheetNotFound=LookupError))
+        with patch.dict(sys.modules, {"gspread": fake_gspread}):
+            self.assertIs(store.worksheet("Routine_Progress", rows=100, cols=9), sheet)
+            self.assertEqual(sheet.resize_calls, [{"cols": 9}])
+            store.worksheet("Routine_Progress", rows=100, cols=9)
+            self.assertEqual(sheet.resize_calls, [{"cols": 9}])
+
     def test_routine_progress_requires_authoritative_sheet_write(self):
         error_node = next(n for n in SOURCE.body if isinstance(n, ast.ClassDef)
                           and n.name == "RoutineProgressSaveError")

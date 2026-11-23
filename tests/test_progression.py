@@ -4,7 +4,7 @@ import json
 import math
 import re
 import unittest
-from progression_choices import session_choice, choice_succeeded
+from progression_choices import session_choice, choice_succeeded, required_set_logs
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,13 +14,21 @@ FUNCTIONS = {"progression_session_succeeded", "uniform_performed_session", "as_f
              "get_increment", "is_assisted_machine_exercise", "weight_meets_target",
              "progression_target_weight", "latest_exercise_logs", "log_checked",
              "set_succeeded", "log_performed", "next_progression_sets", "apply_progression", "normalize_logs", "duplicate_exercise_sets", "workout_sessions_from_logs", "routine_exercise_lookup", "workout_exercise_lookup",
-             "day_number", "routine_log_order", "split_logs_since_baseline"}
+             "day_number", "routine_log_order", "split_logs_since_baseline", "normalize_split_key", "evaluate_and_update", "format_weight",
+             "default_routine_progress_entry", "normalize_version_cycles", "legacy_cycle_id",
+             "normalize_routine_progress_entry", "annotate_two_day_log_cycles", "progression_logs_for_entry"}
 DEFS = json.loads((ROOT / "data/exercise_definitions.json").read_text(encoding="utf-8-sig"))
 NS = {"copy": copy, "math": math, "re": re,
       "session_choice": session_choice, "choice_succeeded": choice_succeeded,
+      "required_set_logs": required_set_logs, "json": json,
       "ASSISTED_MACHINE_EXERCISES": {"머신 딥스", "머신 풀업"},
       "load_exercise_definitions": lambda: {"large": DEFS["large_muscles"], "small": DEFS["small_muscles"]},
-      "DEFAULT_GYM": {}, "today_iso": lambda: "2026-09-17", "normalize_username": lambda value: value.lower()}
+      "load_two_day_versions": lambda: {"ver.1": [], "ver.2": []},
+      "ROUTINE_SPLITS": ("2", "3", "4", "5"),
+      "DEFAULT_ROUTINE_PROGRESS_ENTRY": {"version": "", "blockLength": 12,
+          "baselineLogCount": 0, "startedAt": "", "activeCycleId": "", "versionCycles": []},
+      "DEFAULT_GYM": {}, "today_iso": lambda: "2026-09-17", "normalize_username": lambda value: value.lower(),
+      "target_muscle": lambda name: "팔", "sheets_connected": lambda: True}
 # Run the production pure functions without Flask or external Sheets access.
 exec(compile(ast.Module(body=[n for n in SOURCE.body if isinstance(n, ast.FunctionDef)
                              and n.name in FUNCTIONS], type_ignores=[]), "serve.py", "exec"), NS)
@@ -270,7 +278,35 @@ class ProgressionTests(unittest.TestCase):
 
     def test_missing_sets_do_not_progress(self):
         result = NS["next_progression_sets"](self.ex, self.logs[:2], self.gym)
-        self.assertEqual([s["reps"] for s in result], [11, 11])
+        self.assertEqual([s["reps"] for s in result], [11, 11, 11])
+
+    def test_optional_set_never_changes_base_set_result(self):
+        choice = {"mode": "on", "originalWeight": 9, "originalReps": 11,
+                  "weight": 9, "reps": 11, "requiredSets": 3, "rpeTarget": 8}
+        for log in self.logs:
+            log.update(completed=True, progressionChoice=choice)
+        extra = {**self.logs[-1], "setNo": 4, "reps": 1, "rpe": 10,
+                 "completed": False, "status": "FAIL"}
+        result = NS["next_progression_sets"](self.ex, self.logs + [extra], self.gym)
+        self.assertEqual([(item["weight"], item["reps"]) for item in result], [(9, 12)] * 3)
+
+        failed = copy.deepcopy(self.logs)
+        failed[-1].update(reps=5, status="FAIL")
+        result = NS["next_progression_sets"](self.ex, failed + [{**extra, "completed": True}], self.gym)
+        self.assertEqual([(item["weight"], item["reps"]) for item in result], [(9, 11)] * 3)
+
+    def test_missing_base_set_cannot_be_replaced_by_optional_set(self):
+        choice = {"mode": "on", "originalWeight": 9, "originalReps": 11,
+                  "weight": 9, "reps": 11, "requiredSets": 3, "rpeTarget": 8}
+        logs = [{**self.logs[0], "setNo": set_no, "completed": True,
+                 "progressionChoice": choice} for set_no in (1, 2, 4)]
+        result = NS["next_progression_sets"](self.ex, logs, self.gym)
+        self.assertEqual([(item["weight"], item["reps"]) for item in result], [(9, 11)] * 3)
+        report = NS["evaluate_and_update"](
+            {"oneRms": {}, "gyms": [self.gym], "logs": []}, logs, 2, 1, "Day 2",
+            {"2": [{"id": "Day 2", "exercises": [self.ex]}]}, {self.ex["name"]: self.ex}
+        )
+        self.assertEqual(report["status"], "FAIL")
 
     def test_barbell_uses_paired_plates(self):
         self.assertEqual(NS["progression_target_weight"]("플랫 바벨 벤치프레스", 100,
@@ -332,6 +368,48 @@ class ProgressionTests(unittest.TestCase):
         )
         self.assertEqual(baseline, 1)
         self.assertEqual([log["exercise"] for log in logs], ["현재 버전"])
+
+    def test_two_day_cycle_not_schedule_baseline_controls_progression(self):
+        old = [{**self.logs[0], "setNo": set_no, "cycleId": "v1-a"} for set_no in range(1, 4)]
+        state = {"logs": old}
+        entry = {"version": "ver.1", "baselineLogCount": 3, "activeCycleId": "v1-a",
+                 "versionCycles": [{"id": "v1-a", "version": "ver.1", "startLogCount": 0}]}
+        selected = NS["progression_logs_for_entry"](state, 2, entry)
+        self.assertEqual(len(selected), 3)
+
+    def test_two_day_cycles_restore_each_versions_own_history(self):
+        logs = [
+            {**self.logs[0], "setNo": 1, "cycleId": "v1-a", "routineVersion": "ver.1"},
+            {**self.logs[0], "setNo": 1, "cycleId": "v2-a", "routineVersion": "ver.2", "weight": 20},
+        ]
+        cycles = [{"id": "v1-a", "version": "ver.1", "startLogCount": 0},
+                  {"id": "v2-a", "version": "ver.2", "startLogCount": 1}]
+        v1 = {"version": "ver.1", "activeCycleId": "v1-a", "versionCycles": cycles}
+        v2 = {"version": "ver.2", "activeCycleId": "v2-a", "versionCycles": cycles}
+        self.assertEqual([log["weight"] for log in NS["progression_logs_for_entry"]({"logs": logs}, 2, v1)], [9])
+        self.assertEqual([log["weight"] for log in NS["progression_logs_for_entry"]({"logs": logs}, 2, v2)], [20])
+
+        legacy_choice_logs = [{**self.logs[0], "setNo": set_no, "cycleId": "", "routineVersion": ""}
+                              for set_no in range(1, 4)]
+        legacy_v1 = {"version": "ver.1", "activeCycleId": "v1-a",
+                     "versionCycles": [{"id": "v1-a", "version": "ver.1", "startLogCount": 0}]}
+        inferred = NS["progression_logs_for_entry"]({"logs": legacy_choice_logs}, 2, legacy_v1)
+        self.assertEqual(len(inferred), 3)
+        self.assertTrue(all(log["cycleId"] == "v1-a" and log["routineVersion"] == "ver.1"
+                            for log in inferred))
+
+    def test_missing_progression_choice_metadata_freezes_target(self):
+        logs = copy.deepcopy(self.logs)
+        for log in logs:
+            log.update(reps=11, completed=True, progressionChoiceMissing=True)
+        result = NS["next_progression_sets"](self.ex, logs, self.gym)
+        self.assertEqual([(item["weight"], item["reps"]) for item in result], [(9, 11)] * 3)
+        state = {"oneRms": {}, "gyms": [self.gym], "logs": logs}
+        routine = {"2": [{"id": "Day 2", "exercises": [self.ex]}]}
+        entry = {"version": "ver.1", "activeCycleId": "v1-a",
+                 "versionCycles": [{"id": "v1-a", "version": "ver.1", "startLogCount": 0}]}
+        generated = NS["apply_progression"](routine, state, {"2": entry})["2"][0]["exercises"][0]
+        self.assertEqual(generated["progressionWarning"], "과부하 기준 연결 확인 필요")
 
     def test_every_routine_exercise_keeps_weight_during_reps_progression(self):
         routines = json.loads((ROOT / "data/routines.json").read_text(encoding="utf-8-sig"))

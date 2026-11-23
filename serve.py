@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from flask import Flask, g, jsonify, make_response, request, send_from_directory
 from workout_log_edits import edit_saved_log, row_version, EditConflict
 from progression_choices import (validate_choices, session_choice, choice_succeeded,
-                                 attach_choices, load_choices, atomic_save)
+                                 attach_choices, load_choices, atomic_save, required_set_logs)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -351,7 +351,8 @@ class GoogleSheetsStore:
     USER_ACCOUNTS_TAB = "User_Accounts"
     USER_SESSIONS_TAB = "User_Sessions"
     SETTINGS_HEADER = ["Username", "Squat", "Bench", "Deadlift", "OHP", "ActiveSplit"]
-    ROUTINE_PROGRESS_HEADER = ["Username", "Split", "Version", "BlockLength", "BaselineLogCount", "StartedAt", "UpdatedAt"]
+    ROUTINE_PROGRESS_HEADER = ["Username", "Split", "Version", "BlockLength", "BaselineLogCount", "StartedAt", "UpdatedAt",
+                               "ActiveCycleId", "VersionCyclesJson"]
     CARDIO_LOGS_HEADER = ["Date", "Username", "Activity", "DurationSeconds", "Memo", "SubmissionId", "CreatedAt"]
     GYM_SETTINGS_HEADER = [
         "Username",
@@ -468,12 +469,19 @@ class GoogleSheetsStore:
         import gspread
 
         if title in self._worksheets:
-            return self._worksheets[title]
-
-        try:
-            worksheet = self.spreadsheet.worksheet(title)
-        except gspread.exceptions.WorksheetNotFound:
-            worksheet = self.spreadsheet.add_worksheet(title=title, rows=rows, cols=cols)
+            worksheet = self._worksheets[title]
+        else:
+            try:
+                worksheet = self.spreadsheet.worksheet(title)
+            except gspread.exceptions.WorksheetNotFound:
+                worksheet = self.spreadsheet.add_worksheet(title=title, rows=rows, cols=cols)
+        resize = {}
+        if as_int(getattr(worksheet, "row_count", rows), rows) < rows:
+            resize["rows"] = rows
+        if as_int(getattr(worksheet, "col_count", cols), cols) < cols:
+            resize["cols"] = cols
+        if resize:
+            worksheet.resize(**resize)
         self._worksheets[title] = worksheet
         return worksheet
 
@@ -527,7 +535,7 @@ class GoogleSheetsStore:
         gym_settings = self.worksheet(self.GYM_SETTINGS_TAB, rows=100, cols=8)
         replacements = self.worksheet(self.REPLACEMENTS_TAB, rows=500, cols=15)
         submissions = self.worksheet(self.SUBMISSIONS_TAB, rows=500, cols=8)
-        routine_progress = self.worksheet(self.ROUTINE_PROGRESS_TAB, rows=100, cols=7)
+        routine_progress = self.worksheet(self.ROUTINE_PROGRESS_TAB, rows=100, cols=9)
         cardio_logs = self.worksheet(self.CARDIO_LOGS_TAB, rows=500, cols=7)
 
         self.ensure_header(settings, "A1:F1", self.SETTINGS_HEADER)
@@ -535,7 +543,7 @@ class GoogleSheetsStore:
         self.ensure_header(gym_settings, "A1:H1", self.GYM_SETTINGS_HEADER)
         self.ensure_header(replacements, "A1:O1", self.REPLACEMENTS_HEADER)
         self.ensure_header(submissions, "A1:H1", self.SUBMISSIONS_HEADER)
-        self.ensure_header(routine_progress, "A1:G1", self.ROUTINE_PROGRESS_HEADER)
+        self.ensure_header(routine_progress, "A1:I1", self.ROUTINE_PROGRESS_HEADER)
         self.ensure_header(cardio_logs, "A1:G1", self.CARDIO_LOGS_HEADER)
         self._shared_workout_tabs_ready = True
 
@@ -615,11 +623,11 @@ class GoogleSheetsStore:
     def load_routine_progress(self, username="", user_id=""):
         actor = self.sheet_actor(username, user_id)
         self.ensure_user_tabs(actor, user_id)
-        progress_sheet = self.worksheet(self.ROUTINE_PROGRESS_TAB, rows=100, cols=7)
-        values = progress_sheet.get("A2:G") or []
+        progress_sheet = self.worksheet(self.ROUTINE_PROGRESS_TAB, rows=100, cols=9)
+        values = progress_sheet.get("A2:I") or []
         progress = {}
         for row in values:
-            row = row + [""] * 7
+            row = row + [""] * 9
             if normalize_username(row[0]) != actor:
                 continue
             split = str(sheet_int(row[1], 0))
@@ -630,13 +638,15 @@ class GoogleSheetsStore:
                 "blockLength": sheet_int(row[3], DEFAULT_ROUTINE_PROGRESS_ENTRY["blockLength"]),
                 "baselineLogCount": sheet_int(row[4], DEFAULT_ROUTINE_PROGRESS_ENTRY["baselineLogCount"]),
                 "startedAt": str(row[5]).strip(),
+                "activeCycleId": str(row[7]).strip(),
+                "versionCycles": row[8],
             }
         return progress
 
     def save_routine_progress(self, progress, username="", user_id=""):
         actor = self.sheet_actor(username, user_id)
         self.ensure_user_tabs(actor, user_id)
-        progress_sheet = self.worksheet(self.ROUTINE_PROGRESS_TAB, rows=100, cols=7)
+        progress_sheet = self.worksheet(self.ROUTINE_PROGRESS_TAB, rows=100, cols=9)
         rows = []
         updated_at = now_iso()
         for split in ROUTINE_SPLITS:
@@ -649,8 +659,10 @@ class GoogleSheetsStore:
                 as_int(entry.get("baselineLogCount"), DEFAULT_ROUTINE_PROGRESS_ENTRY["baselineLogCount"]),
                 entry.get("startedAt", ""),
                 updated_at,
+                entry.get("activeCycleId", ""),
+                json.dumps(entry.get("versionCycles", []), ensure_ascii=False, sort_keys=True),
             ])
-        self.replace_actor_rows(progress_sheet, "A2:G", self.ROUTINE_PROGRESS_HEADER, rows, actor, 0)
+        self.replace_actor_rows(progress_sheet, "A2:I", self.ROUTINE_PROGRESS_HEADER, rows, actor, 0)
 
     def load_gyms(self, username="", user_id=""):
         actor = self.sheet_actor(username, user_id)
@@ -1773,6 +1785,8 @@ DEFAULT_ROUTINE_PROGRESS_ENTRY = {
     "blockLength": 12,
     "baselineLogCount": 0,
     "startedAt": "",
+    "activeCycleId": "",
+    "versionCycles": [],
 }
 
 
@@ -1794,6 +1808,36 @@ def default_routine_progress_entry(split):
         names = [name for name in ["ver.1", "ver.2"] if name in versions] or list(versions.keys())
         entry["version"] = names[0] if names else "ver.1"
     return entry
+
+
+def normalize_version_cycles(value):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value.strip() else []
+        except (TypeError, ValueError, json.JSONDecodeError):
+            value = []
+    cycles = []
+    seen = set()
+    for raw in value if isinstance(value, list) else []:
+        if not isinstance(raw, dict):
+            continue
+        cycle_id = str(raw.get("id") or "").strip()
+        version = str(raw.get("version") or "").strip()
+        if not cycle_id or not version or cycle_id in seen:
+            continue
+        seen.add(cycle_id)
+        cycles.append({
+            "id": cycle_id,
+            "version": version,
+            "startLogCount": max(0, as_int(raw.get("startLogCount"), 0)),
+            "startedAt": str(raw.get("startedAt") or "").strip(),
+        })
+    return sorted(cycles, key=lambda item: item["startLogCount"])
+
+
+def legacy_cycle_id(version, start_log_count):
+    version_key = re.sub(r"[^a-zA-Z0-9]+", "-", str(version or "version")).strip("-").lower()
+    return f"cycle-{version_key or 'version'}-{max(0, as_int(start_log_count))}"
 
 
 def normalize_routine_progress_entry(entry, split):
@@ -1820,7 +1864,50 @@ def normalize_routine_progress_entry(entry, split):
     normalized["blockLength"] = max(1, as_int(normalized.get("blockLength"), DEFAULT_ROUTINE_PROGRESS_ENTRY["blockLength"]))
     normalized["baselineLogCount"] = max(0, as_int(normalized.get("baselineLogCount"), 0))
     normalized["startedAt"] = str(normalized.get("startedAt") or "").strip()
+    if split == "2":
+        cycles = normalize_version_cycles(normalized.get("versionCycles"))
+        if not cycles:
+            baseline = normalized["baselineLogCount"]
+            if baseline > 0 and normalized.get("nextVersion") != normalized.get("version"):
+                previous_version = normalized.get("nextVersion")
+                cycles.append({"id": legacy_cycle_id(previous_version, 0), "version": previous_version,
+                               "startLogCount": 0, "startedAt": ""})
+            cycles.append({"id": legacy_cycle_id(normalized.get("version"), baseline),
+                           "version": normalized.get("version"), "startLogCount": baseline,
+                           "startedAt": normalized["startedAt"]})
+        active_cycle_id = str(normalized.get("activeCycleId") or "").strip()
+        active = next((cycle for cycle in cycles if cycle["id"] == active_cycle_id), None)
+        if active is None or active.get("version") != normalized.get("version"):
+            active = next((cycle for cycle in reversed(cycles)
+                           if cycle.get("version") == normalized.get("version")), None)
+        if active is None:
+            active = {"id": legacy_cycle_id(normalized.get("version"), normalized["baselineLogCount"]),
+                      "version": normalized.get("version"), "startLogCount": normalized["baselineLogCount"],
+                      "startedAt": normalized["startedAt"]}
+            cycles.append(active)
+        normalized["activeCycleId"] = active["id"]
+        normalized["versionCycles"] = sorted(cycles, key=lambda item: item["startLogCount"])
+    else:
+        normalized["activeCycleId"] = ""
+        normalized["versionCycles"] = []
     return normalized
+
+
+def select_two_day_cycle(entry, version, split_log_total, create=False):
+    entry = normalize_routine_progress_entry(entry, 2)
+    version = str(version or entry.get("version") or "ver.1")
+    cycles = list(entry.get("versionCycles") or [])
+    cycle = None if create else next((item for item in reversed(cycles)
+                                      if item.get("version") == version), None)
+    if cycle is None:
+        start = max(0, as_int(split_log_total))
+        cycle = {"id": f"{legacy_cycle_id(version, start)}-{secrets.token_hex(4)}",
+                 "version": version, "startLogCount": start, "startedAt": today_iso()}
+        cycles.append(cycle)
+    entry["version"] = version
+    entry["activeCycleId"] = cycle["id"]
+    entry["versionCycles"] = cycles
+    return normalize_routine_progress_entry(entry, 2)
 
 
 def normalize_routine_progress(progress):
@@ -1916,6 +2003,39 @@ def split_logs_since_baseline(state, split, baseline):
     return [log for _, log in current_logs], baseline
 
 
+def annotate_two_day_log_cycles(logs, entry):
+    entry = normalize_routine_progress_entry(entry, 2)
+    cycles = entry.get("versionCycles") or []
+    split_logs = [log for log in logs if as_int(log.get("split")) == 2]
+    for index, log in enumerate(split_logs):
+        cycle_id = str(log.get("cycleId") or "").strip()
+        cycle = next((item for item in cycles if item.get("id") == cycle_id), None) if cycle_id else None
+        if cycle is None:
+            cycle = next((item for item in reversed(cycles)
+                          if as_int(item.get("startLogCount"), 0) <= index), None)
+            if cycle:
+                cycle_id = cycle.get("id")
+        if cycle:
+            if not str(log.get("cycleId") or "").strip():
+                log["cycleId"] = cycle.get("id", "")
+            if not str(log.get("routineVersion") or "").strip():
+                log["routineVersion"] = cycle.get("version", "")
+    return logs
+
+
+def progression_logs_for_entry(state, split, entry):
+    """Return progression history without reusing the W/D reset baseline."""
+    split = as_int(split, 0)
+    split_logs = [log for log in state.get("logs", []) if as_int(log.get("split")) == split]
+    if split != 2:
+        return split_logs
+    entry = normalize_routine_progress_entry(entry, 2)
+    annotate_two_day_log_cycles(split_logs, entry)
+    active_cycle_id = entry.get("activeCycleId")
+    selected = [log for log in split_logs if str(log.get("cycleId") or "") == active_cycle_id]
+    return selected
+
+
 def workout_sessions_from_logs(logs):
     sessions = []
     last_key = None
@@ -1979,6 +2099,8 @@ def routine_progress_payload(state, username="", user_id="", progress=None, rout
             "blockLength": block_length,
             "baselineLogCount": position["baseline"],
             "startedAt": entry.get("startedAt", ""),
+            "activeCycleId": entry.get("activeCycleId", ""),
+            "versionCycles": entry.get("versionCycles", []),
             "week": position["week"],
             "programDay": position["programDay"],
             "completedSessions": position["completedSessions"],
@@ -2124,12 +2246,13 @@ def uniform_performed_session(previous, required_sets, rpe_target, exercise_name
     for unchecked sets, so legacy FAIL rows with positive RPE can still qualify.
     Explicit unchecked flags always take precedence.
     """
-    if not previous or len(previous) < required_sets:
+    required = required_set_logs(previous, required_sets)
+    if required is None:
         return False
-    weight = as_float(previous[0].get("weight"))
-    reps = as_int(previous[0].get("reps"))
-    assisted = is_assisted_machine_exercise(exercise_name or previous[0].get("exercise"))
-    allows_zero = assisted or is_bodyweight_exercise(exercise_name or previous[0].get("exercise"))
+    weight = as_float(required[0].get("weight"))
+    reps = as_int(required[0].get("reps"))
+    assisted = is_assisted_machine_exercise(exercise_name or required[0].get("exercise"))
+    allows_zero = assisted or is_bodyweight_exercise(exercise_name or required[0].get("exercise"))
     if not math.isfinite(weight) or weight < 0 or (weight == 0 and not allows_zero) or reps <= 0:
         return False
     return all(
@@ -2137,32 +2260,40 @@ def uniform_performed_session(previous, required_sets, rpe_target, exercise_name
         and 0 < as_float(log.get("rpe")) <= rpe_target
         and (log_checked(log) if "completed" in log or "checked" in log
              else str(log.get("status", "")).upper() in {"SUCCESS", "FAIL"})
-        for log in previous
+        for log in required
     )
 
 
 def progression_session_succeeded(ex, previous):
+    if any(log.get("progressionChoiceMissing") for log in previous or []):
+        return False
+    required = as_int(ex.get("sets"), 1)
+    base_logs = required_set_logs(previous, required)
+    if base_logs is None:
+        return False
     choice = session_choice(previous)
     if choice:
         return choice_succeeded(choice, previous, weight_meets_target)
     rpe_target = as_float(ex.get("rpeTarget"), 8.0)
-    required = as_int(ex.get("sets"), 1)
-    if uniform_performed_session(previous, required, rpe_target, ex.get("name")):
+    if uniform_performed_session(base_logs, required, rpe_target, ex.get("name")):
         return True
-    if not previous or len(previous) < required:
-        return False
     lo, hi = parse_reps_range(ex.get("repsRange"))
-    reps = clamp_target_reps(max([lo] + [as_int(log.get("targetReps"), lo) for log in previous]), lo, hi)
-    weights = [as_float(log.get("targetWeight"), as_float(log.get("weight"))) for log in previous]
+    reps = clamp_target_reps(max([lo] + [as_int(log.get("targetReps"), lo) for log in base_logs]), lo, hi)
+    weights = [as_float(log.get("targetWeight"), as_float(log.get("weight"))) for log in base_logs]
     weight = min(weights) if is_assisted_machine_exercise(ex.get("name")) else max(weights)
     return all(str(log.get("status", "")).upper() != "FAIL" and log_checked(log)
                and as_int(log.get("reps")) >= reps
                and weight_meets_target({**log, "exercise": ex.get("name"), "targetWeight": weight})
-               and 0 < as_float(log.get("rpe")) <= rpe_target for log in previous)
+               and 0 < as_float(log.get("rpe")) <= rpe_target for log in base_logs)
 
 
 def next_progression_sets(ex, previous, gym):
     min_reps, max_reps = parse_reps_range(ex.get("repsRange"))
+    required_count = max(1, as_int(ex.get("sets"), 1))
+    base_logs = required_set_logs(previous, required_count)
+    target_source = base_logs or [log for log in previous
+                                  if 1 <= as_int(log.get("setNo"), 0) <= required_count]
+    target_source = target_source or list(previous)
     choice = session_choice(previous)
     if choice:
         weight = choice["weight"]
@@ -2173,31 +2304,31 @@ def next_progression_sets(ex, previous, gym):
             else:
                 weight = progression_target_weight(ex.get("name"), weight, gym)
                 reps = min_reps
-        return [dict(setNo=as_int(log.get("setNo"), i + 1), weight=weight, reps=reps,
+        return [dict(setNo=i, weight=weight, reps=reps,
                      targetWeight=weight, targetReps=reps, rpe=as_float(ex.get("rpeTarget"), 8))
-                for i, log in enumerate(previous)]
+                for i in range(1, required_count + 1)]
     rpe_target = as_float(ex.get("rpeTarget"), 8.0)
     assisted = is_assisted_machine_exercise(ex.get("name"))
     recorded_target_weights = [
-        as_float(log.get("targetWeight"), as_float(log.get("weight"))) for log in previous
+        as_float(log.get("targetWeight"), as_float(log.get("weight"))) for log in target_source
     ]
     target_weight = (
         min(recorded_target_weights) if assisted else max(recorded_target_weights)
     ) if recorded_target_weights else as_float(ex.get("defaultWeight"))
     target_reps = clamp_target_reps(max(
-        [min_reps] + [as_int(log.get("targetReps"), min_reps) for log in previous]
+        [min_reps] + [as_int(log.get("targetReps"), min_reps) for log in target_source]
     ), min_reps, max_reps)
     # Walking lunges use the dumbbell actually available in the last set.
     last_lunge_weight = 0.0
-    if ex.get("name") == "덤벨 워킹 런지" and previous:
-        last_lunge_weight = as_float(max(previous, key=lambda log: as_int(log.get("setNo"))).get("weight"))
+    if ex.get("name") == "덤벨 워킹 런지" and base_logs:
+        last_lunge_weight = as_float(base_logs[-1].get("weight"))
         if not math.isfinite(last_lunge_weight) or last_lunge_weight <= 0:
             last_lunge_weight = 0.0
     succeeded = progression_session_succeeded(ex, previous)
     if succeeded:
-        performed_reps = min(as_int(log.get("reps")) for log in previous)
+        performed_reps = min(as_int(log.get("reps")) for log in base_logs)
         # Use the weight achieved by every set, preserving one shared target.
-        performed_weights = [as_float(log.get("weight")) for log in previous]
+        performed_weights = [as_float(log.get("weight")) for log in base_logs]
         successful_weight = last_lunge_weight or (max(performed_weights) if assisted else min(performed_weights))
         if performed_reps < max_reps:
             next_weight = successful_weight
@@ -2210,10 +2341,10 @@ def next_progression_sets(ex, previous, gym):
         next_weight = last_lunge_weight or target_weight
         next_reps = target_reps
     targets = []
-    for log in previous:
+    for set_no in range(1, required_count + 1):
         targets.append({"targetWeight": next_weight, "targetReps": next_reps,
                         "weight": next_weight, "reps": next_reps, "rpe": rpe_target})
-        targets[-1]["setNo"] = as_int(log.get("setNo"), len(targets))
+        targets[-1]["setNo"] = set_no
     return targets
 
 
@@ -2318,9 +2449,7 @@ def apply_progression(routines, state, progress=None):
         progression_logs = logs
         if progress is not None:
             entry = (progress or {}).get(str(split), {})
-            progression_logs, _ = split_logs_since_baseline(
-                state, split, entry.get("baselineLogCount", 0)
-            )
+            progression_logs = progression_logs_for_entry(state, split, entry)
         for day in days:
             for ex in day.get("exercises", []):
                 name = ex.get("name")
@@ -2346,6 +2475,8 @@ def apply_progression(routines, state, progress=None):
                         {"weight": by_set[i].get("weight"), "reps": by_set[i].get("reps")} if i in by_set else None
                         for i in range(1, as_int(ex.get("sets")) + 1)
                     ]
+                    if any(log.get("progressionChoiceMissing") for log in previous_sorted):
+                        ex["progressionWarning"] = "과부하 기준 연결 확인 필요"
                 else:
                     if ex.get("coreLift") and ex.get("coreLiftType"):
                         target_weight = round_to_step(one_rm_for(one_rms, ex.get("coreLiftType")) * as_float(ex.get("intensity")), 2.5)
@@ -2457,7 +2588,7 @@ def normalize_logs(raw_logs, split, week, day_id, exercise_defs=None, submission
         ex = exercise_defs.get(name, {})
         if split != 0 and ex.get("sets") and uniform_performed_session(
                 group, as_int(ex["sets"]), as_float(ex.get("rpeTarget"), 8.0), name):
-            for log in group:
+            for log in required_set_logs(group, as_int(ex["sets"])) or []:
                 log["status"] = "SUCCESS"
     return normalized
 
@@ -2570,14 +2701,18 @@ def evaluate_and_update(state, logs, split, week, day_id, routines=None, exercis
     for exercise_name, ex_logs in logs_by_exercise.items():
         ex_def = exercise_defs.get(exercise_name, {})
         rpe_target = as_float(ex_def.get("rpeTarget"), 8.5)
+        base_logs = required_set_logs(ex_logs, max(1, as_int(ex_def.get("sets"), 1))) or []
         ex_all_success = progression_session_succeeded({**ex_def, "name": exercise_name}, ex_logs)
 
         if not ex_all_success:
             all_sets_success = False
+        if not base_logs:
+            has_failure = True
 
-        for log in ex_logs:
+        for log in base_logs:
             if log["status"] != "SUCCESS":
                 has_failure = True
+        for log in ex_logs:
             if log["rpe"] > 0:
                 total_rpe += log["rpe"]
                 rpe_count += 1
@@ -2841,12 +2976,18 @@ def routine_progress():
         body = request.get_json(silent=True) or {}
         split = normalize_split_key(body.get("split", state["oneRms"].get("activeSplit", 5)))
         current = normalize_routine_progress_entry(progress.get(split), split)
+        previous_version = current.get("version")
         if body.get("reset"):
             current["baselineLogCount"] = split_log_count(state, split)
             current["startedAt"] = today_iso()
         if split == "2" and "version" in body:
             next_version = str(body.get("version") or current.get("version"))
-            current["version"] = next_version
+            current = select_two_day_cycle(
+                current,
+                next_version,
+                split_log_count(state, split),
+                create=bool(body.get("reset") and next_version != previous_version),
+            )
         if "blockLength" in body:
             current["blockLength"] = as_int(body.get("blockLength"), current.get("blockLength", 12))
         progress[split] = normalize_routine_progress_entry(current, split)
@@ -2875,9 +3016,18 @@ def two_day_program():
     if request.method == "POST":
         body = request.get_json(silent=True) or {}
         current = normalize_routine_progress_entry(progress.get("2"), 2)
+        previous_version = current.get("version")
+        if body.get("reset"):
+            current["baselineLogCount"] = split_log_count(state, 2)
+            current["startedAt"] = today_iso()
         if "version" in body:
             next_version = str(body.get("version") or current.get("version"))
-            current["version"] = next_version
+            current = select_two_day_cycle(
+                current,
+                next_version,
+                split_log_count(state, 2),
+                create=bool(body.get("reset") and next_version != previous_version),
+            )
         if "blockLength" in body:
             current["blockLength"] = as_int(body.get("blockLength"), current.get("blockLength", 12))
         progress["2"] = normalize_routine_progress_entry(current, 2)
@@ -3021,20 +3171,40 @@ def cardio_finish():
 
 
 def finish_with_progression_choices(body, state, logs, replacements, definitions,
-                                    routines, username, user_id, started_at, baseline_log_count=0):
+                                    routines, username, user_id, started_at, baseline_log_count=0,
+                                    progress_entry=None):
     """New clients persist explicit choices atomically; legacy clients remain readable."""
     submission_id = str(body.get("submissionId") or "").strip()
     if not submission_id or not logs:
         return jsonify({"error": "회차 ID와 운동 기록이 필요합니다.", "retryable": False}), 400
     try:
         choices = validate_choices(body["progressionChoices"], logs, definitions)
+        split = as_int(logs[0].get("split"), 0)
+        routine_version = ""
+        cycle_id = ""
+        if split == 2:
+            entry = normalize_routine_progress_entry(progress_entry or {}, 2)
+            requested_cycle = str(body.get("cycleId") or "").strip()
+            cycle_id = requested_cycle or entry.get("activeCycleId", "")
+            cycle = next((item for item in entry.get("versionCycles", [])
+                          if item.get("id") == cycle_id), None)
+            if cycle is None:
+                raise ValueError("2분할 프로그램 주기를 확인할 수 없습니다. 홈에서 다시 시작해주세요.")
+            routine_version = str(cycle.get("version") or entry.get("version") or "")
+            requested_version = str(body.get("routineVersion") or "").strip()
+            if requested_version and requested_version != routine_version:
+                raise ValueError("운동을 시작한 프로그램 버전을 확인할 수 없습니다. 홈에서 다시 시작해주세요.")
         for name, choice in choices.items():
             lo, hi = parse_reps_range(definitions.get(name, {}).get("repsRange"))
             if not lo <= choice["reps"] <= hi:
                 raise ValueError(f"{name}: 새 기준은 {lo}–{hi}회 범위로 입력해주세요.")
+            choice["routineVersion"] = routine_version
+            choice["cycleId"] = cycle_id
         for log in logs:
             choice = choices[log["exercise"]]
             log["progressionChoice"] = choice
+            log["routineVersion"] = routine_version
+            log["cycleId"] = cycle_id
             ok = (choice["mode"] != "off" and log["completed"]
                   and 0 < log["rpe"] <= choice["rpeTarget"]
                   and log["reps"] >= choice["reps"]
@@ -3086,8 +3256,20 @@ def workout_finish():
     date = normalize_workout_date(body.get("date"))
     routine_started_at = time.perf_counter()
     active_progress = load_routine_progress(username, user_id)
-    active_routines = routines_for_progress(active_progress)
-    baseline_log_count = as_int(active_progress.get(str(split), {}).get("baselineLogCount"))
+    progress_entry = active_progress.get(str(split), {})
+    routines_progress = active_progress
+    if split == 2 and body.get("progressionChoices") is not None:
+        requested_cycle_id = str(body.get("cycleId") or "").strip()
+        requested_cycle = next((cycle for cycle in progress_entry.get("versionCycles", [])
+                                if cycle.get("id") == requested_cycle_id), None)
+        requested_version = str(body.get("routineVersion") or "").strip()
+        if requested_cycle and (not requested_version or requested_cycle.get("version") == requested_version):
+            routines_progress = copy.deepcopy(active_progress)
+            routines_progress["2"] = {**progress_entry,
+                                      "version": requested_cycle.get("version"),
+                                      "activeCycleId": requested_cycle.get("id")}
+    active_routines = routines_for_progress(routines_progress)
+    baseline_log_count = as_int(progress_entry.get("baselineLogCount"))
     routine_load_ms = int((time.perf_counter() - routine_started_at) * 1000)
     exercise_defs = workout_exercise_lookup(active_routines, split, day_id, body.get("replacements", []))
     if duplicate_exercise_sets(body.get("logs", [])):
@@ -3102,7 +3284,8 @@ def workout_finish():
 
     if body.get("progressionChoices") is not None and split != 0:
         return finish_with_progression_choices(body, state, logs, replacements, exercise_defs,
-                                              active_routines, username, user_id, started_at, baseline_log_count)
+                                              active_routines, username, user_id, started_at, baseline_log_count,
+                                              progress_entry)
 
     duplicate_check_started_at = time.perf_counter()
     is_duplicate = (

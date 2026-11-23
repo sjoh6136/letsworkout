@@ -7,6 +7,7 @@ import threading
 TAB = "Workout_Progression_Choices"
 HEADER = ["Username", "SubmissionId", "Date", "Split", "Week", "Day",
           "FirstLogRow", "LogCount", "ChoicesJson", "PayloadHash"]
+SCHEMA_SUBMISSION_ID = "__progression_choices_v2__"
 LOCK = threading.Lock()
 
 
@@ -47,6 +48,30 @@ def validate_choices(raw, logs, definitions):
     return result
 
 
+def required_set_logs(logs, required_sets):
+    """Return exactly sets 1..N in order; optional sets never replace base sets."""
+    try:
+        required_sets = int(required_sets)
+    except (TypeError, ValueError):
+        return None
+    if required_sets < 1:
+        return None
+    by_set = {}
+    for log in logs or []:
+        try:
+            set_no = int(log.get("setNo"))
+        except (TypeError, ValueError):
+            continue
+        if not 1 <= set_no <= required_sets:
+            continue
+        if set_no in by_set:
+            return None
+        by_set[set_no] = log
+    if set(by_set) != set(range(1, required_sets + 1)):
+        return None
+    return [by_set[set_no] for set_no in range(1, required_sets + 1)]
+
+
 def session_choice(logs):
     if not logs or not all(isinstance(log.get("progressionChoice"), dict) for log in logs):
         return None
@@ -55,29 +80,41 @@ def session_choice(logs):
 
 
 def choice_succeeded(choice, logs, weight_check):
-    if choice["mode"] == "off" or len(logs) < choice["requiredSets"]:
+    required = required_set_logs(logs, choice["requiredSets"])
+    if choice["mode"] == "off" or required is None:
         return False
     return all(
         (log.get("completed") is not False and log.get("checked") is not False)
         and 0 < float(log.get("rpe") or 0) <= choice["rpeTarget"]
         and int(log.get("reps") or 0) >= choice["reps"]
         and weight_check({**log, "targetWeight": choice["weight"]})
-        for log in logs
+        for log in required
     )
 
 
 def attach_choices(logs, records, username):
     """Physical row mapping survives history edits and repeated same-day sessions."""
     by_row = {}
+    required_from_row = None
     for record in records:
         if record[0] != username:
             continue
+        if record[1] == SCHEMA_SUBMISSION_ID:
+            marker_row = int(record[6])
+            required_from_row = marker_row if required_from_row is None else min(required_from_row, marker_row)
+            continue
+        if int(record[7]) > 0:
+            first_row = int(record[6])
+            required_from_row = first_row if required_from_row is None else min(required_from_row, first_row)
         choices = json.loads(record[8])
         for row in range(int(record[6]), int(record[6]) + int(record[7])):
             by_row[row] = (record, choices)
     for log in logs:
         matched = by_row.get(log.get("sheetRow"))
         if not matched:
+            if (required_from_row is not None and int(log.get("sheetRow") or 0) >= required_from_row
+                    and int(float(log.get("split") or 0)) != 0):
+                log["progressionChoiceMissing"] = True
             continue
         record, choices = matched
         if (str(log.get("date")) != record[2] or str(log.get("split")) != record[3]
@@ -87,6 +124,8 @@ def attach_choices(logs, records, username):
         if choice is None:
             raise ValueError("운동 종목의 다음 루틴 설정이 없습니다.")
         log["progressionChoice"] = choice
+        log["routineVersion"] = str(choice.get("routineVersion") or "")
+        log["cycleId"] = str(choice.get("cycleId") or "")
         log["submissionId"] = record[1]
     return logs
 
@@ -115,6 +154,8 @@ def atomic_save(store, logs, choices, submission, username, replacements=None):
     Record the row range in the same transaction as the logs and submission marker.
     Recheck the same submission on a response loss before retrying.
     """
+    if str(submission.get("id") or "") == SCHEMA_SUBMISSION_ID:
+        raise ValueError("사용할 수 없는 회차 ID입니다. 운동 화면을 다시 열어주세요.")
     with LOCK:
         metadata = choice_sheet(store)
         log_sheet = store.worksheet(store.LOGS_TAB, rows=1000, cols=13)
@@ -136,11 +177,16 @@ def atomic_save(store, logs, choices, submission, username, replacements=None):
         record = [username, submission["id"], submission["date"], submission["split"],
                   submission["week"], submission["day"], first_row, len(rows),
                   json.dumps(choices, ensure_ascii=False, sort_keys=True), digest]
+        metadata_rows = []
+        if not any(len(r) >= 2 and r[0] == username and r[1] == SCHEMA_SUBMISSION_ID for r in records):
+            metadata_rows.append([username, SCHEMA_SUBMISSION_ID, "", "", "", "", first_row, 0,
+                                  json.dumps({"schemaVersion": 2}), "schema-v2"])
+        metadata_rows.append(record)
         marker = [submission["id"], username, submission["date"], submission["split"],
                   submission["week"], submission["day"], len(rows), submission["createdAt"]]
         requests = [
             {"appendCells": {"sheetId": log_sheet.id, "rows": [row_cells(row) for row in rows], "fields": "userEnteredValue"}},
-            {"appendCells": {"sheetId": metadata.id, "rows": [row_cells(record)], "fields": "userEnteredValue"}},
+            {"appendCells": {"sheetId": metadata.id, "rows": [row_cells(row) for row in metadata_rows], "fields": "userEnteredValue"}},
             {"appendCells": {"sheetId": markers.id, "rows": [row_cells(marker)], "fields": "userEnteredValue"}},
         ]
         if replacements:

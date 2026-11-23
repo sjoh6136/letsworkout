@@ -7,12 +7,15 @@ const ctx = {
     console, Date, oneRms: {activeSplit: 2}, routineData: {},
     activeWorkoutDay: null, activeWorkoutMode: 'routine', activeWorkoutDraftDisabled: false,
     activeWorkoutDraftId: null, activeWorkoutDraftCreatedAt: null, activeWorkoutSubmissionId: null,
+    activeWorkoutRoutineVersion: '', activeWorkoutCycleId: '',
     isFinishingWorkout: false, isRestoringWorkoutDraft: false, authUser: {username: 'test'},
     currentDayId: null, stopwatchInterval: 1, stopwatchPaused: false,
     ACTIVE_WORKOUT_DRAFT_ID: 'draft', DraftManager: {hasDraftSignal: () => false},
     document: {getElementById: el, querySelectorAll: () => []},
     generateDraftId: () => 'draft-id', getLocalDateString: () => '2026-10-28',
     getActiveWeekNum: () => 3, getActiveProgramDayNum: () => 2,
+    getRoutineProgress: () => ({version: 'ver.2', activeCycleId: 'cycle-current'}),
+    syncProgressionChoicesFromDom: () => {},
     getCurrentStopwatchElapsedMs: () => 123000,
     collectActiveWorkoutRows: () => [{exIdx: 0, rows: [{setNo: 1, checked: true, weight: '25',
         reps: '10', rpe: '8', targetWeight: '30', targetReps: '12'}]}],
@@ -54,11 +57,19 @@ for (const name of ['startFreeWorkout', 'collectActiveWorkoutDraft', 'restoreAct
     assert.deepEqual(savedRows, draft.rows);
     assert.equal(el('active-day-title').innerText, '자유운동');
     assert.equal(ctx.normalizeDraft({...draft, mode: undefined}).mode, 'free');
-    const routine = {...draft, mode: undefined, dayId: 'Day 2', split: 2};
+    const routine = {...draft, mode: undefined, dayId: 'Day 2', split: 2,
+        routineVersion: 'ver.1', cycleId: 'cycle-original'};
     assert.equal(ctx.normalizeDraft(routine).mode, 'routine');
     ctx.routineData = {'2': []};
     await ctx.restoreActiveWorkoutDraft(routine);
     assert.equal(ctx.activeWorkoutMode, 'routine');
     assert.equal(ctx.oneRms.activeSplit, 2);
-    console.log('free workout draft round-trip, mode, sets, timer, submission and legacy routine: PASS');
+    assert.equal(ctx.activeWorkoutRoutineVersion, 'ver.1');
+    assert.equal(ctx.activeWorkoutCycleId, 'cycle-original');
+    const restoredDraft = ctx.collectActiveWorkoutDraft();
+    assert.equal(restoredDraft.routineVersion, 'ver.1');
+    assert.equal(restoredDraft.cycleId, 'cycle-original');
+    assert(html.includes('payload.routineVersion = String(activeWorkoutRoutineVersion'));
+    assert(html.includes('payload.cycleId = String(activeWorkoutCycleId'));
+    console.log('free workout draft round-trip, mode, sets, timer, submission and cycle binding: PASS');
 })().catch(error => {console.error(error); process.exitCode = 1;});

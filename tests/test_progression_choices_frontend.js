@@ -8,12 +8,14 @@ const ctx = {console, activeWorkoutMode:'routine', getActiveWorkoutDayObj:()=>({
     document:{getElementById:()=>element}, getTargetWeightForExercise:ex=>ex.targetWeight,
     parseRepsRangeFrontend:()=>[8,12],clampTargetRepsFrontend:(n,lo,hi)=>Math.min(hi,Math.max(lo,n)),
     formatKg:String,scheduleActiveWorkoutDraftSave:()=>saved++,isAssistedMachineExercise:n=>n==='머신 풀업',
+    ensureExerciseBaseSets:ex=>parseInt(ex.baseSets||ex.sets)||3,
     exerciseWeightMeetsTargetFrontend:(n,w,t)=>n==='머신 풀업'?w<=t:w>=t,
     getProgressedWeightFrontend:(n,w)=>n==='머신 풀업'?Math.max(0,w-5):w+2.5};
 vm.createContext(ctx);
-for(const name of ['originalProgressionBasis','paintProgressionChoice','recordProgressionEdit',
-    'handleSetValueInput','reconcileUnlockedProgressionChoice','toggleProgressionChoice',
-    'editProgressionBasis','collectProgressionChoices','nextChoiceTarget']){
+for(const name of ['originalProgressionBasis','paintProgressionChoice','progressionSetNumber',
+    'isBaseProgressionSet','recordProgressionEdit','handleSetValueInput',
+    'reconcileUnlockedProgressionChoice','syncProgressionChoicesFromDom','toggleProgressionChoice',
+    'editProgressionBasis','collectProgressionChoices','baseProgressionLogs','nextChoiceTarget']){
     const start=html.indexOf(`        function ${name}(`);
     assert(start>=0,name);
     vm.runInContext(html.slice(start,html.indexOf('\n        }',start)+10),ctx);
@@ -39,6 +41,8 @@ assert.equal(ex.progressionSelection.originalWeight,15);
 const choice={...ex.progressionSelection,requiredSets:3,rpeTarget:8};
 let logs=[1,2,3].map(setNo=>({setNo,weight:8,reps:11,rpe:8,completed:true,progressionChoice:choice}));
 assert.equal(ctx.nextChoiceTarget(ex,logs).reps,12);
+logs.push({setNo:4,weight:1,reps:1,rpe:10,completed:false,progressionChoice:choice});
+assert.equal(ctx.nextChoiceTarget(ex,logs).reps,12); // Optional work cannot overturn base-set success.
 logs[2].reps=6;
 assert.equal(ctx.nextChoiceTarget(ex,logs).reps,11);
 logs[2].reps=11; logs[2].rpe=9;
@@ -98,6 +102,15 @@ assert.equal(ex.progressionSelection.weight,90);
 assert.equal(ex.progressionSelection.reps,10);
 assert.equal(ex.progressionSelection.mode,'on');
 
+// Reps must update an unlocked basis before draft persistence, without waiting for blur/change.
+ex={name:'덤벨 컬',sets:3,repsRange:'8-12',rpeTarget:8,targetWeight:30,targetReps:10};
+const repsInputRow={id:'row-0-1',querySelector:s=>({value:String(s==='.weight-input'?30:11)})};
+ctx.document.getElementById=id=>id==='row-0-1'?repsInputRow:element;
+ctx.handleSetValueInput(0,1,'reps',{value:'11'});
+assert(html.includes('oninput="handleSetValueInput(${exIdx}, ${setNo}, \'reps\', this)"'));
+assert.equal(ex.progressionSelection.reps,11);
+assert.equal(ex.progressionSelection.mode,'on');
+
 // Deleting the only row that auto-selected a new basis must not advance from it.
 ctx.activeWorkoutMode='routine';
 ex={name:'curl',sets:4,baseSets:3,repsRange:'8-12',rpeTarget:8,targetWeight:30,targetReps:10};
@@ -114,7 +127,7 @@ const deleteStart=html.indexOf('        function deleteSet(');
 vm.runInContext(html.slice(deleteStart,html.indexOf('\n        }',deleteStart)+10),ctx);
 ctx.recordProgressionEdit(0,'weight',{value:'40'},rows[3]);
 ctx.recordProgressionEdit(0,'reps',{value:'8'},rows[3]);
-assert.equal(ex.progressionSelection.mode,'on');
+assert.equal(ex.progressionSelection,undefined);
 ctx.deleteSet(0,4);
 const afterDeletion=ctx.collectProgressionChoices({exercises:[ex]})[ex.name];
 assert.equal(rows.length,3);
@@ -122,3 +135,10 @@ assert.equal(afterDeletion.mode,'unchanged');
 assert.equal(afterDeletion.weight,30);
 assert.equal(afterDeletion.reps,10);
 console.log('removed extra set does not control next target: PASS');
+
+assert.deepEqual(Array.from(ctx.baseProgressionLogs(rows.map((_,i)=>({setNo:i+1})),3), x=>x.setNo),[1,2,3]);
+assert.equal(ctx.baseProgressionLogs([{setNo:1},{setNo:2},{setNo:4}],3).length,0);
+assert.equal(ctx.baseProgressionLogs([{setNo:1},{setNo:2},{setNo:2},{setNo:3}],3).length,0);
+assert(html.includes('ex?.progressionSelection && isBaseProgressionSet(ex, setNo)'));
+assert(html.includes('syncProgressionChoicesFromDom();'));
+console.log('base-set isolation and reps input draft synchronization: PASS');

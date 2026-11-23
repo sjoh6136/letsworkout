@@ -3462,7 +3462,8 @@
         let routineProgress = {};
         let routineProgressLoaded = false;
         let pendingRoutineRestartSplit = null;
-        let twoDayProgram = { version: "ver.1", nextVersion: "ver.2", week: 1, blockLength: 12, baselineLogCount: 0, phase: "training" };
+        let twoDayProgram = { version: "ver.1", nextVersion: "ver.2", week: 1, blockLength: 12,
+            baselineLogCount: 0, activeCycleId: "", versionCycles: [], phase: "training" };
         let completedLogs = [];
         let cardioLogs = [];
         let replacementLogs = [];
@@ -3483,6 +3484,8 @@
         let activeWorkoutDraftId = null;
         let activeWorkoutDraftCreatedAt = null;
         let activeWorkoutSubmissionId = null;
+        let activeWorkoutRoutineVersion = "";
+        let activeWorkoutCycleId = "";
         let pendingActiveWorkoutDraft = null;
         let isFinishingWorkout = false;
         let pendingWorkoutRetryTimer = null;
@@ -4471,6 +4474,7 @@
 
         function collectActiveWorkoutDraft() {
             if (!activeWorkoutDay || isFinishingWorkout || activeWorkoutDraftDisabled) return null;
+            syncProgressionChoicesFromDom();
             const now = Date.now();
             activeWorkoutDraftId = activeWorkoutDraftId || generateDraftId();
             activeWorkoutDraftCreatedAt = activeWorkoutDraftCreatedAt || now;
@@ -4483,6 +4487,8 @@
                 status: "active",
                 mode: activeWorkoutMode,
                 split: oneRms.activeSplit,
+                routineVersion: activeWorkoutRoutineVersion,
+                cycleId: activeWorkoutCycleId,
                 week: getActiveWeekNum(),
                 programDay: getActiveProgramDayNum(),
                 dayId: currentDayId,
@@ -4539,6 +4545,8 @@
             activeWorkoutDraftId = null;
             activeWorkoutDraftCreatedAt = null;
             activeWorkoutSubmissionId = null;
+            activeWorkoutRoutineVersion = "";
+            activeWorkoutCycleId = "";
             pendingActiveWorkoutDraft = null;
             DraftManager.clear();
         }
@@ -4642,6 +4650,8 @@
             activeWorkoutDraftId = null;
             activeWorkoutDraftCreatedAt = null;
             activeWorkoutSubmissionId = null;
+            activeWorkoutRoutineVersion = "";
+            activeWorkoutCycleId = "";
             await DraftManager.clear();
             activeWorkoutDraftDisabled = false;
         }
@@ -4663,6 +4673,11 @@
                 activeWorkoutDraftCreatedAt = parseInt(draft.createdAt || draft.updatedAt || Date.now(), 10) || Date.now();
                 activeWorkoutSubmissionId = draft.submissionId || null;
                 if (!isFreeWorkout) oneRms.activeSplit = parseInt(split, 10) || oneRms.activeSplit;
+                const currentProgress = split === "2" ? getRoutineProgress(2) : {};
+                activeWorkoutRoutineVersion = !isFreeWorkout && split === "2"
+                    ? String(draft.routineVersion || currentProgress.version || "ver.1") : "";
+                activeWorkoutCycleId = !isFreeWorkout && split === "2"
+                    ? String(draft.cycleId || currentProgress.activeCycleId || "") : "";
                 currentDayId = draft.dayId;
                 activeWorkoutDay = JSON.parse(JSON.stringify(draft.routineSnapshot || draft.dayObj));
                 setActiveWorkoutMode(isFreeWorkout ? "free" : "routine");
@@ -4737,6 +4752,8 @@
                 nextVersion: splitKey === "2" ? "ver.2" : "",
                 blockLength: 12,
                 baselineLogCount: 0,
+                activeCycleId: "",
+                versionCycles: [],
                 week: 1,
                 programDay: 1,
                 completedSessions: 0,
@@ -4744,6 +4761,37 @@
                 nextRecommendedDay: "Day 1"
             };
             return { ...defaults, ...(routineProgress[splitKey] || {}), ...(splitKey === "2" ? twoDayProgram : {}) };
+        }
+
+        function normalizedVersionCycles(progress = getRoutineProgress(2)) {
+            return (Array.isArray(progress?.versionCycles) ? progress.versionCycles : [])
+                .map(item => ({
+                    id: String(item?.id || item?.cycleId || ""),
+                    version: String(item?.version || ""),
+                    startLogCount: Math.max(0, parseInt(item?.startLogCount, 10) || 0),
+                    startedAt: String(item?.startedAt || "")
+                }))
+                .filter(item => item.id && item.version)
+                .sort((a, b) => a.startLogCount - b.startLogCount);
+        }
+
+        function latestVersionCycle(progress, version) {
+            return normalizedVersionCycles(progress).filter(item => item.version === String(version || "")).pop() || null;
+        }
+
+        function cycleForSplitLog(progress, splitRowIndex) {
+            const cycles = normalizedVersionCycles(progress);
+            let matched = null;
+            cycles.forEach(cycle => {
+                if (cycle.startLogCount <= splitRowIndex) matched = cycle;
+            });
+            if (matched) return matched;
+            const baseline = Math.max(0, parseInt(progress?.baselineLogCount, 10) || 0);
+            const currentVersion = String(progress?.version || "ver.1");
+            const previousVersion = String(progress?.nextVersion || (currentVersion === "ver.1" ? "ver.2" : "ver.1"));
+            return splitRowIndex >= baseline
+                ? {id: String(progress?.activeCycleId || ""), version: currentVersion, startLogCount: baseline}
+                : {id: "", version: previousVersion, startLogCount: 0};
         }
 
         function applyRoutineProgressPayload(data = {}) {
@@ -5644,13 +5692,16 @@
 
         function applyOptimisticTwoDayVersion(version, options = {}) {
             const current = getRoutineProgress(2);
+            const existingCycle = options.reset ? null : latestVersionCycle(current, version);
             const next = {
                 ...current,
                 version,
-                nextVersion: nextTwoDayVersion(version)
+                nextVersion: nextTwoDayVersion(version),
+                activeCycleId: existingCycle?.id || (version === current.version ? current.activeCycleId : "")
             };
             if (options.reset) {
                 next.baselineLogCount = (completedLogs || []).filter(log => parseInt(log.split, 10) === 2).length;
+                next.activeCycleId = "";
                 next.startedAt = getLocalDateString(new Date());
                 next.week = 1;
                 next.programDay = 1;
@@ -5672,6 +5723,7 @@
             const previousProgress = hadPreviousProgress ? { ...routineProgress["2"] } : null;
             const previousProgram = { ...twoDayProgram };
             const previousRecommendedDayId = nextRecommendedDayId;
+            const requestedCycle = options.reset ? null : latestVersionCycle(previousProgram, version);
 
             applyOptimisticTwoDayVersion(version, options);
             renderTwoDayProgramPanel();
@@ -5682,7 +5734,7 @@
                 const res = await apiFetch("/api/routine-progress", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ split: 2, version, reset: !!options.reset })
+                    body: JSON.stringify({ split: 2, version, cycleId: requestedCycle?.id || "", reset: !!options.reset })
                 });
                 if (!res.ok) throw new Error(`2분할 버전 변경 실패: ${res.status}`);
                 const data = await res.json();
@@ -5904,6 +5956,8 @@
             activeWorkoutDraftId = null;
             activeWorkoutDraftCreatedAt = Date.now();
             activeWorkoutSubmissionId = null;
+            activeWorkoutRoutineVersion = "";
+            activeWorkoutCycleId = "";
             currentDayId = "Free Workout";
             activeWorkoutDay = {
                 id: "Free Workout",
@@ -5926,6 +5980,8 @@
             activeWorkoutDraftId = null;
             activeWorkoutDraftCreatedAt = Date.now();
             activeWorkoutSubmissionId = null;
+            activeWorkoutRoutineVersion = "";
+            activeWorkoutCycleId = "";
             activeWorkoutDay = null;
             currentDayId = "Cardio";
             openActiveWorkoutView();
@@ -5972,6 +6028,9 @@
 
             const dayObj = activeRoutine.find(d => d.id === dayId);
             if (!dayObj) return;
+            const currentProgress = currentSplitStr === "2" ? getRoutineProgress(2) : {};
+            activeWorkoutRoutineVersion = currentSplitStr === "2" ? String(currentProgress.version || "ver.1") : "";
+            activeWorkoutCycleId = currentSplitStr === "2" ? String(currentProgress.activeCycleId || "") : "";
             setActiveWorkoutMode("routine");
             activeWorkoutDay = JSON.parse(JSON.stringify(dayObj));
 
@@ -6040,7 +6099,7 @@
         function updateExerciseMeta(exIdx, ex) {
             const meta = document.getElementById(`exercise-meta-${exIdx}`);
             if (meta && ex) {
-                meta.innerText = `${ex.sets}세트 × ${ex.repsRange}회 (RPE ${ex.rpeTarget})`;
+                meta.innerText = `${ex.sets}세트 × ${ex.repsRange}회 (RPE ${ex.rpeTarget})${ex.progressionWarning ? " · 기준 확인 필요" : ""}`;
             }
             const restLabel = document.getElementById(`exercise-rest-label-${exIdx}`);
             if (restLabel && ex) {
@@ -6125,12 +6184,15 @@
 
             const isSuper = ex.name.includes("슈퍼세트");
             const badge = isSuper ? '<span class="super-set-badge">SuperSet</span>' : "";
+            const progressionWarning = ex.progressionWarning
+                ? `<span style="color:#ffcf40" title="${escapeHtml(ex.progressionWarning)}"> · 기준 확인 필요</span>`
+                : "";
 
             card.innerHTML = `
                 <div class="exercise-title">
                     <div class="exercise-title-main">
                         <button class="exercise-name-btn" type="button" onclick="openExerciseHistory(${exIdx})">${ex.name} ${badge}</button>
-                        <span class="exercise-meta" id="exercise-meta-${exIdx}">${ex.sets}세트 × ${ex.repsRange}회 (RPE ${ex.rpeTarget})</span>
+                        <span class="exercise-meta" id="exercise-meta-${exIdx}">${ex.sets}세트 × ${ex.repsRange}회 (RPE ${ex.rpeTarget})${progressionWarning}</span>
                     </div>
                     <button class="exercise-rest-btn" type="button" onclick="openExerciseRestPicker(${exIdx})" aria-label="${ex.name} 휴식 시간 설정">
                         <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -6191,10 +6253,26 @@
             el.querySelector(".progression-basis").textContent = `새 기준 ${formatKg(choice.weight)}kg × ${choice.reps}회`;
         }
 
-        function recordProgressionEdit(exIdx, field, input, row) {
+        function progressionSetNumber(row, fallback = null) {
+            const wrapped = parseInt(row?.closest?.(".set-swipe-wrap")?.dataset?.setNo, 10);
+            if (Number.isFinite(wrapped)) return wrapped;
+            const fromId = parseInt(String(row?.id || "").split("-").pop(), 10);
+            if (Number.isFinite(fromId)) return fromId;
+            const parsedFallback = parseInt(fallback, 10);
+            return Number.isFinite(parsedFallback) ? parsedFallback : null;
+        }
+
+        function isBaseProgressionSet(ex, setNo) {
+            const parsed = parseInt(setNo, 10);
+            return !Number.isFinite(parsed) || parsed <= ensureExerciseBaseSets(ex);
+        }
+
+        function recordProgressionEdit(exIdx, field, input, row, setNo = null) {
             if (activeWorkoutMode === "free") return;
             const ex = getActiveWorkoutDayObj()?.exercises?.[exIdx];
             if (!ex) return;
+            const sourceSetNo = progressionSetNumber(row, setNo);
+            if (!isBaseProgressionSet(ex, sourceSetNo)) return;
             const basis = originalProgressionBasis(ex);
             const weight = Number(field === "weight" ? input.value : row?.querySelector(".weight-input")?.value);
             const reps = Number(field === "reps" ? input.value : row?.querySelector(".reps-input")?.value);
@@ -6210,21 +6288,20 @@
                     const easier = isAssistedMachineExercise(ex.name)
                         ? weight > basis.originalWeight : weight < basis.originalWeight;
                     choice = {...basis, weight, reps: clampTargetRepsFrontend(reps, lo, hi),
-                        mode: harder || (!easier && reps > basis.originalReps) ? "on" : "off",
+                        mode: harder || (!easier && reps > basis.originalReps) ? "on" : "off", sourceSetNo,
                         locked: false};
                     ex.progressionSelection = choice;
                 }
             } else if (field === "weight") {
                 // Keep the user's switch choice and rep baseline, but follow weight edits.
                 choice.weight = weight;
+                choice.sourceSetNo = sourceSetNo;
             }
             paintProgressionChoice(exIdx, ex);
         }
 
         function handleSetValueInput(exIdx, setNo, field, input) {
-            if (field === "weight") {
-                recordProgressionEdit(exIdx, field, input, document.getElementById(`row-${exIdx}-${setNo}`));
-            }
+            recordProgressionEdit(exIdx, field, input, document.getElementById(`row-${exIdx}-${setNo}`), setNo);
             scheduleActiveWorkoutDraftSave();
         }
 
@@ -6232,10 +6309,25 @@
             if (activeWorkoutMode === "free") return;
             const ex = getActiveWorkoutDayObj()?.exercises?.[exIdx];
             if (!ex?.progressionSelection || ex.progressionSelection.locked) return;
-            const row = document.querySelector(`#ex-${exIdx} .set-row`);
+            let sourceSetNo = parseInt(ex.progressionSelection.sourceSetNo, 10) || 1;
+            if (!isBaseProgressionSet(ex, sourceSetNo)) {
+                delete ex.progressionSelection;
+                sourceSetNo = 1;
+            }
+            const row = document.getElementById(`row-${exIdx}-${sourceSetNo}`)
+                || document.querySelector(`#ex-${exIdx} .set-swipe-wrap .set-row`);
             const weightInput = row?.querySelector(".weight-input");
             if (!row || !weightInput) return;
-            recordProgressionEdit(exIdx, "weight", weightInput, row);
+            recordProgressionEdit(exIdx, "weight", weightInput, row, sourceSetNo);
+        }
+
+        function syncProgressionChoicesFromDom() {
+            if (activeWorkoutMode === "free") return;
+            (getActiveWorkoutDayObj()?.exercises || []).forEach((ex, exIdx) => {
+                if (ex.progressionSelection && !ex.progressionSelection.locked) {
+                    reconcileUnlockedProgressionChoice(exIdx);
+                }
+            });
         }
 
         function toggleProgressionChoice(exIdx) {
@@ -6276,16 +6368,53 @@
             }));
         }
 
+        function baseProgressionLogs(previous, requiredSets) {
+            const required = Math.max(1, parseInt(requiredSets, 10) || 1);
+            const bySet = new Map();
+            for (const log of previous || []) {
+                const setNo = parseInt(log.setNo, 10);
+                if (!Number.isFinite(setNo) || setNo < 1 || setNo > required) continue;
+                if (bySet.has(setNo)) return [];
+                bySet.set(setNo, log);
+            }
+            const result = [];
+            for (let setNo = 1; setNo <= required; setNo++) {
+                if (!bySet.has(setNo)) return [];
+                result.push(bySet.get(setNo));
+            }
+            return result;
+        }
+
         function nextChoiceTarget(ex, previous) {
-            const choice = previous[0]?.progressionChoice;
-            if (!choice || !previous.every(log => JSON.stringify(log.progressionChoice) === JSON.stringify(choice))) return null;
+            if ((previous || []).some(log => log.progressionChoiceMissing === true)) {
+                const requiredSets = parseInt(ex.sets, 10) || 1;
+                const baseLogs = baseProgressionLogs(previous, requiredSets);
+                const targetLogs = baseLogs.length ? baseLogs : (previous || []).filter(log => {
+                    const setNo = parseInt(log.setNo, 10);
+                    return setNo >= 1 && setNo <= requiredSets;
+                });
+                const [lo, hi] = parseRepsRangeFrontend(ex.repsRange);
+                const weights = targetLogs.map(log => Number(log.targetWeight ?? log.weight)).filter(Number.isFinite);
+                const weight = weights.length
+                    ? (isAssistedMachineExercise(ex.name) ? Math.min(...weights) : Math.max(...weights))
+                    : getTargetWeightForExercise(ex);
+                const reps = clampTargetRepsFrontend(Math.max(lo,
+                    ...targetLogs.map(log => parseInt(log.targetReps, 10) || lo)), lo, hi);
+                return {weight, reps, success: false, warning: "과부하 기준 연결 확인 필요"};
+            }
+            const firstChoice = (previous || []).find(log => log.progressionChoice)?.progressionChoice;
+            if (!firstChoice) return null;
+            const requiredSets = parseInt(firstChoice.requiredSets, 10) || parseInt(ex.sets, 10) || 1;
+            const baseLogs = baseProgressionLogs(previous, requiredSets);
             const [lo, hi] = parseRepsRangeFrontend(ex.repsRange);
-            let weight = choice.weight, reps = clampTargetRepsFrontend(choice.reps, lo, hi);
-            const success = choice.mode !== "off" && previous.length >= choice.requiredSets
-                && previous.every(log => log.completed !== false && log.checked !== false
-                    && Number(log.rpe) > 0 && Number(log.rpe) <= choice.rpeTarget
-                    && Number(log.reps) >= choice.reps
-                    && exerciseWeightMeetsTargetFrontend(ex.name, log.weight, choice.weight));
+            let weight = firstChoice.weight, reps = clampTargetRepsFrontend(firstChoice.reps, lo, hi);
+            const matchingChoice = baseLogs.length === requiredSets
+                && baseLogs.every(log => JSON.stringify(log.progressionChoice) === JSON.stringify(firstChoice));
+            const success = matchingChoice && firstChoice.mode !== "off"
+                && baseLogs.every(log => log.completed !== false && log.checked !== false
+                    && Number(log.rpe) > 0 && Number(log.rpe) <= firstChoice.rpeTarget
+                    && Number(log.reps) >= firstChoice.reps
+                    && exerciseWeightMeetsTargetFrontend(ex.name, log.weight, firstChoice.weight));
             if (success) {
                 if (reps < hi) reps++;
                 else {weight = getProgressedWeightFrontend(ex.name, weight); reps = lo;}
@@ -6429,7 +6558,7 @@
                     <span>kg</span>
                 </div>
                 <div class="input-group">
-                    <input type="number" class="reps-input" value="${inputReps}" min="0" inputmode="numeric" oninput="scheduleActiveWorkoutDraftSave()" onchange="handleSetValueChange(${exIdx}, ${setNo}, 'reps', this)">
+                    <input type="number" class="reps-input" value="${inputReps}" min="0" inputmode="numeric" oninput="handleSetValueInput(${exIdx}, ${setNo}, 'reps', this)" onchange="handleSetValueChange(${exIdx}, ${setNo}, 'reps', this)">
                     <span>회</span>
                 </div>
                 <div class="input-group">
@@ -6463,7 +6592,7 @@
             const dayObj = activeWorkoutDay || activeRoutine?.find(d => d.id === currentDayId);
             const ex = dayObj?.exercises?.[exIdx];
             const setCount = parseInt(ex?.sets) || 0;
-            recordProgressionEdit(exIdx, field, input, document.getElementById(`row-${exIdx}-${setNo}`));
+            recordProgressionEdit(exIdx, field, input, document.getElementById(`row-${exIdx}-${setNo}`), setNo);
 
             for (let nextSetNo = setNo + 1; nextSetNo <= setCount; nextSetNo++) {
                 const nextRow = document.getElementById(`row-${exIdx}-${nextSetNo}`);
@@ -6491,8 +6620,14 @@
                 const weightInput = row.querySelector(".weight-input");
                 const repsInput = row.querySelector(".reps-input");
                 const checkBtn = row.querySelector(".check-btn");
-                if (weightInput) weightInput.setAttribute("onchange", `handleSetValueChange(${exIdx}, ${setNo}, 'weight', this)`);
-                if (repsInput) repsInput.setAttribute("onchange", `handleSetValueChange(${exIdx}, ${setNo}, 'reps', this)`);
+                if (weightInput) {
+                    weightInput.setAttribute("oninput", `handleSetValueInput(${exIdx}, ${setNo}, 'weight', this)`);
+                    weightInput.setAttribute("onchange", `handleSetValueChange(${exIdx}, ${setNo}, 'weight', this)`);
+                }
+                if (repsInput) {
+                    repsInput.setAttribute("oninput", `handleSetValueInput(${exIdx}, ${setNo}, 'reps', this)`);
+                    repsInput.setAttribute("onchange", `handleSetValueChange(${exIdx}, ${setNo}, 'reps', this)`);
+                }
                 if (checkBtn) checkBtn.setAttribute("onclick", `toggleSet(${exIdx}, ${setNo})`);
                 if (wrap) setSwipeDeleteState(wrap, exIdx, setNo, ex);
             });
@@ -6841,7 +6976,9 @@
                 row.classList.add("checked");
                 btn.classList.add("checked");
                 const ex = getActiveWorkoutDayObj()?.exercises?.[exIdx];
-                if (ex?.progressionSelection) ex.progressionSelection.locked = true;
+                if (ex?.progressionSelection && isBaseProgressionSet(ex, setNo)) {
+                    ex.progressionSelection.locked = true;
+                }
                 startRestTimerForExercise(exIdx);
             }
 
@@ -7013,30 +7150,33 @@
             };
         }
 
-        function exerciseSessions(name, dayId = null, routineVersion = null) {
+        function exerciseSessions(name, dayId = null, routineVersion = null, routineCycleId = null) {
             const split = activeWorkoutMode === "free" ? 0 : parseInt(oneRms.activeSplit);
             const progress = split === 2 ? getRoutineProgress(2) : {};
-            const baseline = Math.max(0, parseInt(progress.baselineLogCount, 10) || 0);
-            const currentVersion = String(progress.version || "ver.1");
-            const previousVersion = String(progress.nextVersion || (currentVersion === "ver.1" ? "ver.2" : "ver.1"));
             const sessions = [];
             let lastKey = null;
             let lastSet = 0;
             let splitRowIndex = 0;
             (completedLogs || []).forEach(log => {
                 if (parseInt(log.split) !== split) return;
+                const inferredCycle = split === 2 ? cycleForSplitLog(progress, splitRowIndex) : {id: "", version: ""};
                 const logVersion = split === 2
-                    ? (splitRowIndex >= baseline ? currentVersion : previousVersion)
+                    ? String(log.routineVersion || log.progressionChoice?.routineVersion || inferredCycle.version || "")
+                    : "";
+                const logCycleId = split === 2
+                    ? String(log.cycleId || log.progressionChoice?.cycleId || inferredCycle.id || "")
                     : "";
                 splitRowIndex += 1;
                 if (log.exercise !== name || !log.date
                     || (routineVersion != null && logVersion !== routineVersion)
+                    || (routineCycleId != null && logCycleId !== routineCycleId)
                     || (dayId != null && String(log.day || "") !== String(dayId))) return;
                 const key = JSON.stringify([log.date, parseInt(log.week) || 1, log.day, log.submissionId || ""]);
                 const setNo = parseInt(log.setNo) || 1;
                 if (key !== lastKey || setNo <= lastSet) {
                     const session = [];
                     session.routineVersion = logVersion;
+                    session.cycleId = logCycleId;
                     sessions.push(session);
                 }
                 sessions[sessions.length - 1].push(log);
@@ -7050,10 +7190,14 @@
 
         function latestExerciseSessionLogs(name, dayId = null, routineVersion = undefined) {
             const split = activeWorkoutMode === "free" ? 0 : parseInt(oneRms.activeSplit);
+            const progress = split === 2 ? getRoutineProgress(2) : {};
             const version = routineVersion === undefined && split === 2
-                ? String(getRoutineProgress(2).version || "ver.1")
+                ? String(progress.version || "ver.1")
                 : routineVersion;
-            return exerciseSessions(name, dayId, version)[0] || [];
+            const cycleId = routineVersion === undefined && split === 2 && progress.activeCycleId
+                ? String(progress.activeCycleId)
+                : null;
+            return exerciseSessions(name, dayId, version, cycleId)[0] || [];
         }
 
         function exerciseAlreadyInSession(name, exceptIndex = null) {
@@ -7062,13 +7206,14 @@
         }
 
         function uniformPerformedSession(previous, requiredSets, rpeTarget, exerciseName = null) {
-            if (!previous.length || previous.length < requiredSets) return false;
-            const weight = Number(previous[0].weight);
-            const reps = parseInt(previous[0].reps) || 0;
-            const assisted = isAssistedMachineExercise(exerciseName || previous[0].exercise);
-            const allowsZero = assisted || isBodyweightExercise(exerciseName || previous[0].exercise);
+            const baseLogs = baseProgressionLogs(previous, requiredSets);
+            if (baseLogs.length !== requiredSets) return false;
+            const weight = Number(baseLogs[0].weight);
+            const reps = parseInt(baseLogs[0].reps) || 0;
+            const assisted = isAssistedMachineExercise(exerciseName || baseLogs[0].exercise);
+            const allowsZero = assisted || isBodyweightExercise(exerciseName || baseLogs[0].exercise);
             if (!Number.isFinite(weight) || weight < 0 || (weight === 0 && !allowsZero) || reps <= 0) return false;
-            return previous.every(log => Number(log.weight) === weight && parseInt(log.reps) === reps
+            return baseLogs.every(log => Number(log.weight) === weight && parseInt(log.reps) === reps
                 && Number(log.rpe) > 0 && Number(log.rpe) <= rpeTarget
                 && ("completed" in log ? log.completed === true : "checked" in log ? log.checked === true
                     : ["SUCCESS", "FAIL"].includes(String(log.status || "").toUpperCase())));
@@ -7086,29 +7231,40 @@
 
             if (previous.length) {
                 const prevLast = previous[previous.length - 1];
-                const recordedTargetWeights = previous.map(log => Number(log.targetWeight ?? log.weight) || 0);
+                const baseLogs = baseProgressionLogs(previous, ex.sets);
+                const availableBaseLogs = previous.filter(log => {
+                    const setNo = parseInt(log.setNo, 10);
+                    return setNo >= 1 && setNo <= ex.sets;
+                });
+                const targetLogs = baseLogs.length ? baseLogs : availableBaseLogs;
+                const progressionMetadataMissing = previous.some(log => log.progressionChoiceMissing === true);
+                const recordedTargetWeights = targetLogs.length
+                    ? targetLogs.map(log => Number(log.targetWeight ?? log.weight) || 0)
+                    : [Number(ex.targetWeight ?? ex.defaultWeight) || 0];
                 const targetWeight = isAssistedMachineExercise(name)
                     ? Math.min(...recordedTargetWeights)
                     : Math.max(...recordedTargetWeights);
-                const targetReps = clampTargetRepsFrontend(Math.max(minReps, ...previous.map(log => parseInt(log.targetReps) || minReps)), minReps, maxReps);
-                const lastWeight = Number(prevLast.weight);
+                const targetReps = clampTargetRepsFrontend(Math.max(minReps, ...targetLogs.map(log => parseInt(log.targetReps) || minReps)), minReps, maxReps);
+                const lastBaseLog = baseLogs[baseLogs.length - 1];
+                const lastWeight = Number(lastBaseLog?.weight);
                 const lastLungeWeight = name === "덤벨 워킹 런지" && Number.isFinite(lastWeight) && lastWeight > 0
                     ? lastWeight : 0;
-                const allSucceeded = uniformPerformedSession(previous, ex.sets, ex.rpeTarget, name)
-                    || previous.length >= ex.sets && previous.every(log =>
+                const allSucceeded = !progressionMetadataMissing && baseLogs.length === ex.sets
+                    && (uniformPerformedSession(baseLogs, ex.sets, ex.rpeTarget, name)
+                    || baseLogs.every(log =>
                     String(log.status || "").toUpperCase() !== "FAIL"
                     && (parseInt(log.reps) || 0) >= targetReps
                     && exerciseWeightMeetsTargetFrontend(name, log.weight, targetWeight)
                     && (parseFloat(log.rpe) || 0) > 0
-                    && (parseFloat(log.rpe) || 0) <= ex.rpeTarget);
+                    && (parseFloat(log.rpe) || 0) <= ex.rpeTarget));
                 let nextWeight = lastLungeWeight || targetWeight;
                 let nextReps = targetReps;
                 if (allSucceeded) {
-                    const performedWeights = previous.map(log => Number(log.weight) || 0);
+                    const performedWeights = baseLogs.map(log => Number(log.weight) || 0);
                     const successfulWeight = lastLungeWeight || (isAssistedMachineExercise(name)
                         ? Math.max(...performedWeights)
                         : Math.min(...performedWeights));
-                    const performedReps = Math.min(...previous.map(log => parseInt(log.reps) || 0));
+                    const performedReps = Math.min(...baseLogs.map(log => parseInt(log.reps) || 0));
                     if (performedReps < maxReps) {
                         nextWeight = successfulWeight;
                         nextReps = clampTargetRepsFrontend(performedReps + 1, minReps, maxReps);
@@ -7117,8 +7273,8 @@
                         nextReps = minReps;
                     }
                 }
-                ex.progressionSets = previous.map(log => {
-                    return { setNo: parseInt(log.setNo) || 1, weight: nextWeight, reps: nextReps, rpe: ex.rpeTarget,
+                ex.progressionSets = Array.from({length: ex.sets}, (_, index) => {
+                    return { setNo: index + 1, weight: nextWeight, reps: nextReps, rpe: ex.rpeTarget,
                         targetWeight: nextWeight, targetReps: nextReps };
                 });
                 ex.targetWeight = ex.progressionSets[0].targetWeight;
@@ -7152,11 +7308,15 @@
                 ex.targetWeight = resolveEquipmentWeightFrontend(name, ex.targetWeight);
             }
 
+            const progressionMetadataMissing = previous.some(log => log.progressionChoiceMissing === true);
+            if (progressionMetadataMissing) {
+                ex.progressionWarning = "과부하 기준 연결 확인 필요";
+            }
             const choiceTarget = previous.length ? nextChoiceTarget(ex, previous) : null;
             if (choiceTarget) {
                 ex.targetWeight = choiceTarget.weight;
                 ex.targetReps = choiceTarget.reps;
-                ex.progressionSets = previous.map(log => ({setNo: log.setNo,
+                ex.progressionSets = Array.from({length: ex.sets}, (_, index) => ({setNo: index + 1,
                     weight: choiceTarget.weight, reps: choiceTarget.reps,
                     targetWeight: choiceTarget.weight, targetReps: choiceTarget.reps, rpe: ex.rpeTarget}));
             }
@@ -7938,6 +8098,7 @@
             if (document.activeElement && typeof document.activeElement.blur === "function") {
                 document.activeElement.blur();
             }
+            syncProgressionChoicesFromDom();
 
             dayObj.exercises.forEach((ex, exIdx) => {
                 const exerciseRows = [];
@@ -8021,7 +8182,14 @@
                 logs,
                 replacements
             };
-            if (!isFreeWorkout) payload.progressionChoices = collectProgressionChoices(dayObj);
+            if (!isFreeWorkout) {
+                payload.progressionChoices = collectProgressionChoices(dayObj);
+                if (parseInt(workoutSplit, 10) === 2) {
+                    const progress = getRoutineProgress(2);
+                    payload.routineVersion = String(activeWorkoutRoutineVersion || progress.version || "ver.1");
+                    payload.cycleId = String(activeWorkoutCycleId || progress.activeCycleId || "");
+                }
+            }
 
             const locallyQueued = queuePendingWorkoutSubmission(payload);
             showWorkoutSaveState(locallyQueued ? "기기에 보관됨 · 서버 저장 중" : "기기 보관 실패 · 서버 저장 중 · 화면을 유지해주세요");
