@@ -1,5 +1,9 @@
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
 const html = fs.readFileSync(require('path').join(__dirname, '../src/main/resources/static/index.html'), 'utf8');
+const keepaliveSource = html.slice(html.indexOf('        function pingWorkoutKeepAlive()'), html.indexOf('\n        }', html.indexOf('        function pingWorkoutKeepAlive()')) + 10);
+assert(keepaliveSource.includes('fetch("/api/workout/keepalive"'));
+assert(keepaliveSource.includes('method: "POST"'));
+assert(!keepaliveSource.includes('/healthz'));
 const rpeExpression = html.match(/const rpeVal = ([^;]+);/)[1];
 for (const [parsedRpe, expected] of [[0,0],[NaN,0],[9,9]]) {
     assert.equal(vm.runInNewContext(rpeExpression,{parsedRpe,completed:true,targetRpe:8}),expected);

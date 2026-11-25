@@ -166,6 +166,8 @@ The increment comes from exercise classification, so exact exercise naming matte
 
 Google Sheets is the production database.
 
+- While an active workout is open, use the authenticated workout keepalive endpoint to extend the existing per-user state cache. If the process restarted or the cache expired, warm it before finish; do not replace this with a health-only ping or write to Sheets from the keepalive.
+
 Main spreadsheet:
 
 ```text

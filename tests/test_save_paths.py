@@ -17,6 +17,37 @@ namespace = {"normalize_username": lambda name: str(name).lower(),
 exec(compile(ast.fix_missing_locations(ast.Module(body=[ast.ClassDef(name="Store", bases=[], keywords=[], body=selected, decorator_list=[])], type_ignores=[])), "store", "exec"), namespace)
 
 class SavePathsTests(unittest.TestCase):
+    def test_workout_keepalive_extends_live_cache_and_warms_missing_cache(self):
+        touch_node = next(n for n in SOURCE.body if isinstance(n, ast.FunctionDef)
+                          and n.name == "touch_state_cache")
+        clock = [100.0]
+        ns = {"STATE_CACHE_SECONDS": 60, "_STATE_CACHE": {},
+              "state_cache_key": lambda username="": username or "shared",
+              "time": types.SimpleNamespace(time=lambda: clock[0])}
+        exec(compile(ast.Module(body=[touch_node], type_ignores=[]), "cache-touch", "exec"), ns)
+        ns["_STATE_CACHE"]["alice"] = {"state": {}, "expires_at": 120.0}
+        self.assertTrue(ns["touch_state_cache"]("alice"))
+        self.assertEqual(ns["_STATE_CACHE"]["alice"]["expires_at"], 160.0)
+        ns["_STATE_CACHE"]["alice"]["expires_at"] = 99.0
+        self.assertFalse(ns["touch_state_cache"]("alice"))
+
+        route_node = copy.deepcopy(next(n for n in SOURCE.body if isinstance(n, ast.FunctionDef)
+                                        and n.name == "workout_keepalive"))
+        route_node.decorator_list = []
+        warmed = []
+        route_ns = {
+            "current_request_username": lambda: "alice",
+            "current_request_user_id": lambda: "user-1",
+            "touch_state_cache": lambda username: False,
+            "load_state": lambda **kwargs: warmed.append(kwargs),
+        }
+        exec(compile(ast.Module(body=[route_node], type_ignores=[]), "keepalive-route", "exec"), route_ns)
+        self.assertEqual(route_ns["workout_keepalive"](), ("", 204))
+        self.assertEqual(warmed, [{"force_refresh": True, "username": "alice", "user_id": "user-1"}])
+        route_ns["touch_state_cache"] = lambda username: True
+        route_ns["workout_keepalive"]()
+        self.assertEqual(len(warmed), 1)
+
     def test_existing_routine_progress_sheet_expands_before_new_columns(self):
         class Worksheet:
             row_count = 100

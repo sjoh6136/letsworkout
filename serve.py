@@ -1076,6 +1076,17 @@ def set_state_cache(state, username=""):
     }
 
 
+def touch_state_cache(username=""):
+    """Extend a live workout cache without reviving an already stale snapshot."""
+    if STATE_CACHE_SECONDS <= 0:
+        return False
+    cached = _STATE_CACHE.get(state_cache_key(username))
+    if not cached or cached.get("expires_at", 0) <= time.time():
+        return False
+    cached["expires_at"] = time.time() + STATE_CACHE_SECONDS
+    return True
+
+
 def invalidate_state_cache(username=None):
     if username is None:
         _STATE_CACHE.clear()
@@ -2768,6 +2779,16 @@ def healthz():
         "release": APP_RELEASE,
         "commit": APP_BUILD_COMMIT,
     })
+
+
+@app.route("/api/workout/keepalive", methods=["POST"])
+def workout_keepalive():
+    username = current_request_username()
+    user_id = current_request_user_id()
+    warmed = touch_state_cache(username)
+    if not warmed:
+        load_state(force_refresh=True, username=username, user_id=user_id)
+    return ("", 204)
 
 
 @app.route("/api/auth/status")
