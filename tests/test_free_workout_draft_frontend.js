@@ -29,8 +29,9 @@ const ctx = {
     getProgramWorkoutTitle: () => 'Routine', alert: () => {throw Error('Unexpected routine dependency');}
 };
 vm.createContext(ctx);
-for (const name of ['startFreeWorkout', 'collectActiveWorkoutDraft', 'restoreActiveWorkoutDraft', 'normalizeDraft']) {
-    const indent = name === 'normalizeDraft' ? '            ' : '        ';
+for (const name of ['currentStorageOwner', 'accountStorageKey', 'activeDraftStorageId', 'draftOwner',
+    'draftBelongsToOwner', 'startFreeWorkout', 'collectActiveWorkoutDraft', 'restoreActiveWorkoutDraft', 'normalizeDraft']) {
+    const indent = ['activeDraftStorageId','draftOwner','draftBelongsToOwner','normalizeDraft'].includes(name) ? '            ' : '        ';
     const asyncPrefix = name === 'restoreActiveWorkoutDraft' ? 'async ' : '';
     const start = html.indexOf(`${indent}${asyncPrefix}function ${name}(`);
     assert(start >= 0);
@@ -42,6 +43,9 @@ for (const name of ['startFreeWorkout', 'collectActiveWorkoutDraft', 'restoreAct
     ctx.activeWorkoutDay.exercises.push({name: '레그 컬', sets: 4, baseSets: 3, restSeconds: 30});
     ctx.activeWorkoutSubmissionId = 'same-submission';
     const draft = ctx.normalizeDraft(JSON.parse(JSON.stringify(ctx.collectActiveWorkoutDraft())));
+    assert.equal(draft.id, 'draft:test');
+    assert.equal(ctx.draftBelongsToOwner(draft), true);
+    assert.equal(ctx.draftBelongsToOwner({...draft, username:'other'}), false);
     assert.equal(draft.mode, 'free');
     assert.equal(draft.rows[0].rows[0].checked, true);
     ctx.activeWorkoutMode = 'routine';

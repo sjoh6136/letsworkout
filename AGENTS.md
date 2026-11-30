@@ -12,7 +12,7 @@ The core value of this project is not decoration. It is:
 - exercise names that do not break history matching
 - simple deployment that keeps working
 
-This is a single-user app for now. Prefer simple, obvious code over generalized systems.
+This is a small shared app with per-user data isolation. Prefer simple, obvious code over generalized systems.
 
 ## User Request Handling
 
@@ -246,6 +246,10 @@ Login data is stored separately:
 
 - `User_Accounts`: username, display name, password salt/hash, account metadata
 - `User_Sessions`: hashed session tokens and expiry/revocation metadata
+- Public self-registration is available from the login screen. New usernames use 2–32 English letters and new passwords use at least 8 characters.
+- Reject duplicate normalized usernames, including inactive accounts, and fail registration if the production Sheets store is unavailable.
+- A named user's local fallback state must never inherit the shared `app_state.json` state.
+- Browser-side pending workout/cardio queues and active drafts must use normalized-username-scoped storage keys; switching accounts must never resend or restore another user's data.
 
 Never store plaintext passwords. Do not place auth/session columns in `Workout_Logs`.
 
@@ -421,7 +425,7 @@ For routine changes, verify the live API contains the new exercise names and no 
 
 ## Known Gotchas
 
-- 2026-11-02: New account usernames accept only English letters (at least 2); preserve login compatibility for existing accounts.
+- 2026-11-30: Public registration accepts 2–32 English letters and passwords of at least 8 characters; preserve login compatibility for existing accounts.
 - Personal records and history graph weight/estimated 1RM exclude unchecked sets. Completed progression failures remain eligible; legacy rows use positive RPE as the completion proxy.
 - Weekly set totals and W/D position exclude the active split's pre-reset rows using its saved baselineLogCount, including same-day restarts. This baseline is for statistics and schedule position, never progression history. Two-split progression/history isolation uses the saved routine cycle identity; same-version W1D1 restart must retain the prior target.
 - A 2-split active-workout draft owns the routine version/cycle captured when it started. Restore and finish with that identity even if the home screen later switches versions; validate it against saved cycles and use that version's exercise definitions.
@@ -433,7 +437,7 @@ For routine changes, verify the live API contains the new exercise names and no 
 - Google Sheets append alignment can break if blank leading cells are introduced.
 - `src/main/resources/exercise_definitions.json` may drift from `data/exercise_definitions.json`; keep both synchronized.
 - Routine names must be exact strings. Small name differences can break progression continuity.
-- The app has a simple login system. First account creation is allowed only while `User_Accounts` is empty.
+- The app has a simple login system with public self-registration and normalized-username duplicate protection.
 
 ## Do Not
 

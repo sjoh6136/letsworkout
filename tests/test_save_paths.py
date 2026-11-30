@@ -117,26 +117,83 @@ class SavePathsTests(unittest.TestCase):
         result=ns["evaluate_and_update"](state,current,2,1,"Day 1",{"2":[]},{ex["name"]:ex},0)
         self.assertEqual(result["weeklyMuscleSets"]["팔"],15)
 
-    def test_registration_requires_english_letters(self):
+    def test_public_registration_validates_and_rejects_reserved_username(self):
         import re
         from types import SimpleNamespace
         node=copy.deepcopy(next(n for n in SOURCE.body if isinstance(n,ast.FunctionDef) and n.name=="auth_register"))
         node.decorator_list=[]
-        class Accepted(Exception):
-            pass
-        def accepted(*args):
-            raise Accepted()
-        ns=dict(re=re,load_auth_state=lambda:{},has_users=lambda _:False,
-                normalize_username=lambda x:re.sub(r"\s+","",x).lower(),
-                jsonify=lambda x:x,hash_password=accepted)
+        class Lock:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+        auth_state={"users":[]}
+        appended=[]
+        ns=dict(
+            re=re, request=None, _AUTH_REGISTRATION_LOCK=Lock(),
+            load_auth_state=lambda:copy.deepcopy(auth_state),
+            normalize_username=lambda x:re.sub(r"\s+","",str(x)).lower(),
+            jsonify=lambda x:x, REQUIRE_SHEETS_FOR_FINISH=True,
+            sheets_store=lambda:SimpleNamespace(connected=True),
+            hash_password=lambda password:("salt","hash"),
+            normalize_user=lambda user:user,
+            secrets=SimpleNamespace(token_hex=lambda size:"random-user-id"),
+            AUTH_PASSWORD_ITERATIONS=200000, now_iso=lambda:"2026-11-30T12:00:00+09:00",
+            create_session_for_user=lambda user:("token",{"username":user["username"]}),
+            append_auth_user_and_session=lambda state,user,session:appended.append((user,session)),
+            public_user=lambda user:{"id":user["id"],"username":user["username"]},
+            make_response=lambda body:body,
+            attach_session_cookie=lambda response,token:(response,token),
+        )
         exec(compile(ast.Module(body=[node],type_ignores=[]),"register","exec"),ns)
-        for username in ["1234","abc123","한글","ab_cd","a b","a"]:
-            ns["request"]=SimpleNamespace(get_json=lambda **kw:dict(username=username,password="test"))
+        for username in ["1234","abc123","한글","ab_cd","a b","a","a"*33]:
+            ns["request"]=SimpleNamespace(get_json=lambda u=username,**kw:dict(username=u,password="testpass"))
             self.assertEqual(ns["auth_register"]()[1],400)
-        for username in ["sjoh","AbCd"]:
-            ns["request"]=SimpleNamespace(get_json=lambda **kw:dict(username=username,password="test"))
-            with self.assertRaises(Accepted):
-                ns["auth_register"]()
+        ns["request"]=SimpleNamespace(get_json=lambda **kw:dict(username="alice",password="short"))
+        self.assertEqual(ns["auth_register"]()[1],400)
+        ns["request"]=SimpleNamespace(get_json=lambda **kw:dict(username="alice",password="x"*129))
+        self.assertEqual(ns["auth_register"]()[1],400)
+
+        auth_state["users"]=[{"username":"sjoh","active":False}]
+        ns["request"]=SimpleNamespace(get_json=lambda **kw:dict(username="SJOH",password="testpass"))
+        duplicate=ns["auth_register"]()
+        self.assertEqual(duplicate[1],409)
+        self.assertEqual(appended,[])
+
+        auth_state["users"]=[{"username":"sjoh","active":True}]
+        ns["request"]=SimpleNamespace(get_json=lambda **kw:dict(username="Alice",password="testpass"))
+        response,token=ns["auth_register"]()
+        self.assertEqual(token,"token")
+        self.assertEqual(response["user"]["username"],"alice")
+        self.assertEqual(appended[0][0]["id"],"user_random-user-id")
+
+    def test_public_registration_fails_closed_when_sheet_is_unavailable(self):
+        import re
+        from types import SimpleNamespace
+        node=copy.deepcopy(next(n for n in SOURCE.body if isinstance(n,ast.FunctionDef) and n.name=="auth_register"))
+        node.decorator_list=[]
+        class Lock:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+        ns=dict(
+            re=re, _AUTH_REGISTRATION_LOCK=Lock(),
+            request=SimpleNamespace(get_json=lambda **kw:dict(username="alice",password="testpass")),
+            load_auth_state=lambda:{"users":[]}, normalize_username=lambda x:str(x).lower(),
+            jsonify=lambda x:x, REQUIRE_SHEETS_FOR_FINISH=True,
+            sheets_store=lambda:SimpleNamespace(connected=False),
+        )
+        exec(compile(ast.Module(body=[node],type_ignores=[]),"register", "exec"),ns)
+        result=ns["auth_register"]()
+        self.assertEqual(result[1],503)
+
+    def test_user_state_never_falls_back_to_shared_state_file(self):
+        node=next(n for n in SOURCE.body if isinstance(n,ast.FunctionDef) and n.name=="load_file_state")
+        source=ast.get_source_segment((ROOT / "serve.py").read_text(encoding="utf-8-sig"),node)
+        self.assertNotIn("load_json(STATE_FILE",source)
+        self.assertIn('if normalize_username(username):',source)
+
+    def test_registration_persists_user_before_session(self):
+        node=next(n for n in SOURCE.body if isinstance(n,ast.FunctionDef) and n.name=="append_auth_user_and_session")
+        source=ast.get_source_segment((ROOT / "serve.py").read_text(encoding="utf-8-sig"),node)
+        self.assertLess(source.index("store.append_user(user)"),source.index("store.append_session(session)"))
 
     def test_off_and_failed_sets_count_as_performed_without_progression(self):
         ns=runpy.run_path(str(ROOT / "tests/test_progression.py"))["NS"]

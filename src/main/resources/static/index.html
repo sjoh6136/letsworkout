@@ -1824,8 +1824,16 @@
             align-items: center;
             justify-content: center;
             padding: 18px;
+            overflow-y: auto;
+            -webkit-overflow-scrolling: touch;
             background: var(--bg-color);
             background-image: var(--bg-gradient);
+        }
+
+        @media (max-height: 600px) {
+            .auth-overlay {
+                align-items: flex-start;
+            }
         }
 
         .auth-overlay.hidden {
@@ -1923,6 +1931,18 @@
         .auth-submit:disabled {
             opacity: 0.6;
             cursor: default;
+        }
+
+        .auth-switch {
+            width: 100%;
+            min-height: 44px;
+            margin-top: 4px;
+            border: 0;
+            background: transparent;
+            color: var(--accent-color);
+            font-size: 12px;
+            font-weight: 800;
+            cursor: pointer;
         }
 
         .auth-error {
@@ -2884,7 +2904,7 @@
     <link rel="stylesheet" href="/styles.css?v=20261029-choices">
 </head>
 <body>
-    <!-- Login / First Account Setup -->
+    <!-- Login / Registration -->
     <div id="auth-overlay" class="auth-overlay auth-checking">
         <div class="auth-card">
             <div class="auth-brand">LET'S WORKOUT</div>
@@ -2894,15 +2914,21 @@
             <form class="auth-form" onsubmit="submitAuth(event)">
                 <div class="auth-field">
                     <label for="auth-username">아이디</label>
-                    <input id="auth-username" type="text" autocomplete="username" inputmode="text" required>
+                    <input id="auth-username" type="text" autocomplete="username" inputmode="text" maxlength="32" autocapitalize="none" autocorrect="off" spellcheck="false" required>
                 </div>
                 <div class="auth-field">
                     <label for="auth-password">비밀번호</label>
-                    <input id="auth-password" type="password" autocomplete="current-password" required>
+                    <input id="auth-password" type="password" autocomplete="current-password" maxlength="128" required>
+                </div>
+                <div class="auth-field" id="auth-password-confirm-field" hidden>
+                    <label for="auth-password-confirm">비밀번호 확인</label>
+                    <input id="auth-password-confirm" type="password" autocomplete="new-password" maxlength="128">
                 </div>
                 <button class="auth-submit" id="auth-submit-btn" type="submit">로그인</button>
                 <div class="auth-error" id="auth-error"></div>
             </form>
+
+            <button class="auth-switch" id="auth-switch-btn" type="button" onclick="toggleAuthMode()">계정이 없나요? 회원가입</button>
 
             <div class="auth-footnote" id="auth-footnote">로그아웃 전까지 이 브라우저에서는 자동 로그인됩니다.</div>
         </div>
@@ -3503,6 +3529,7 @@
         let activeGymId = null;
         let authUser = null;
         let authSetupRequired = false;
+        let authMode = "login";
         let appInitialized = false;
 
         // Stopwatch state
@@ -3597,6 +3624,7 @@
             currentMonth = today.getMonth();
 
             await fetchBootstrap();
+            migrateLegacyPendingSubmissions();
             await retryPendingWorkoutSubmissions();
             await retryPendingCardioSubmissions();
             
@@ -3661,26 +3689,44 @@
             }
         }
 
-        function showAuthOverlay(setupRequired = false, message = "") {
-            authSetupRequired = !!setupRequired;
-            const overlay = document.getElementById("auth-overlay");
+        function setAuthMode(mode, message = "") {
+            authMode = mode === "register" ? "register" : "login";
+            const isRegister = authMode === "register";
             const title = document.getElementById("auth-title");
             const copy = document.getElementById("auth-copy");
             const submit = document.getElementById("auth-submit-btn");
+            const switchButton = document.getElementById("auth-switch-btn");
             const footnote = document.getElementById("auth-footnote");
             const passwordInput = document.getElementById("auth-password");
+            const confirmField = document.getElementById("auth-password-confirm-field");
+            const confirmInput = document.getElementById("auth-password-confirm");
 
-            title.innerText = authSetupRequired ? "첫 계정 만들기" : "로그인";
-            copy.innerText = authSetupRequired
-                ? "아이디는 영문 알파벳 2글자 이상으로 입력하고, 비밀번호를 만들어주세요."
+            title.innerText = isRegister ? "회원가입" : "로그인";
+            copy.innerText = isRegister
+                ? "아이디는 영문 알파벳 2~32자, 비밀번호는 8자 이상으로 입력해주세요."
                 : "운동 기록을 불러오려면 먼저 로그인해주세요.";
-            submit.innerText = authSetupRequired ? "계정 만들고 시작" : "로그인";
-            footnote.innerText = authSetupRequired
-                ? "비밀번호는 평문 저장 없이 해시로 저장됩니다."
+            submit.innerText = isRegister ? "가입하고 시작" : "로그인";
+            switchButton.innerText = isRegister ? "이미 계정이 있나요? 로그인" : "계정이 없나요? 회원가입";
+            footnote.innerText = isRegister
+                ? "비밀번호는 평문이 아닌 해시로 저장됩니다."
                 : "로그아웃 전까지 이 브라우저에서는 자동 로그인됩니다.";
-            passwordInput.autocomplete = authSetupRequired ? "new-password" : "current-password";
+            passwordInput.autocomplete = isRegister ? "new-password" : "current-password";
+            confirmField.hidden = !isRegister;
+            confirmInput.required = isRegister;
+            if (!isRegister) confirmInput.value = "";
 
             setAuthError(message);
+        }
+
+        function toggleAuthMode() {
+            setAuthMode(authMode === "register" ? "login" : "register");
+        }
+
+        function showAuthOverlay(setupRequired = false, message = "") {
+            authSetupRequired = !!setupRequired;
+            const overlay = document.getElementById("auth-overlay");
+
+            setAuthMode(authSetupRequired ? "register" : "login", message);
             overlay.classList.remove("auth-checking");
             overlay.classList.remove("hidden");
             setTimeout(() => document.getElementById("auth-username").focus(), 50);
@@ -3704,9 +3750,19 @@
             const submit = document.getElementById("auth-submit-btn");
             const username = document.getElementById("auth-username").value.trim();
             const password = document.getElementById("auth-password").value;
-            const endpoint = authSetupRequired ? "/api/auth/register" : "/api/auth/login";
-            if (authSetupRequired && !/^[A-Za-z]{2,}$/.test(username)) {
-                setAuthError("아이디는 영문 알파벳 2글자 이상으로 입력해주세요.");
+            const confirmPassword = document.getElementById("auth-password-confirm").value;
+            const isRegister = authMode === "register";
+            const endpoint = isRegister ? "/api/auth/register" : "/api/auth/login";
+            if (isRegister && !/^[A-Za-z]{2,32}$/.test(username)) {
+                setAuthError("아이디는 영문 알파벳 2~32자로 입력해주세요.");
+                return;
+            }
+            if (isRegister && (password.length < 8 || password.length > 128)) {
+                setAuthError("비밀번호는 8~128자로 입력해주세요.");
+                return;
+            }
+            if (isRegister && password !== confirmPassword) {
+                setAuthError("비밀번호가 서로 다릅니다.");
                 return;
             }
 
@@ -3765,12 +3821,12 @@
             } catch (err) {
                 console.error("로그아웃 실패", err);
             }
-            authUser = null;
             appInitialized = false;
             stopStopwatch();
             activeWorkoutDay = null;
             activeWorkoutDraftDisabled = true;
-            clearActiveWorkoutDraft();
+            clearActiveWorkoutDraft({ preservePending: true });
+            authUser = null;
             setActiveWorkoutHeaderVisible(false);
             document.getElementById("bottom-nav").style.display = "flex";
             switchTab("home-view");
@@ -3866,6 +3922,15 @@
         const LEGACY_ACTIVE_WORKOUT_DRAFT_KEY = "lw_active_workout_draft_v1";
         const ACTIVE_WORKOUT_DRAFT_STALE_MS = 48 * 60 * 60 * 1000;
 
+        function currentStorageOwner() {
+            return String(authUser?.username || "").trim().toLowerCase();
+        }
+
+        function accountStorageKey(baseKey, owner = currentStorageOwner()) {
+            const normalizedOwner = String(owner || "").trim().toLowerCase();
+            return normalizedOwner ? `${baseKey}:${normalizedOwner}` : `${baseKey}:anonymous`;
+        }
+
         function generateSubmissionId() {
             if (window.crypto && typeof window.crypto.randomUUID === "function") {
                 return window.crypto.randomUUID();
@@ -3877,9 +3942,11 @@
             return `draft_${generateSubmissionId()}`;
         }
 
-        function loadPendingWorkoutSubmissions() {
+        function loadPendingWorkoutSubmissions(owner = currentStorageOwner()) {
             try {
-                const raw = localStorage.getItem(PENDING_WORKOUT_SUBMISSIONS_KEY);
+                const normalizedOwner = String(owner || "").trim().toLowerCase();
+                if (!normalizedOwner) return [];
+                const raw = localStorage.getItem(accountStorageKey(PENDING_WORKOUT_SUBMISSIONS_KEY, normalizedOwner));
                 const parsed = raw ? JSON.parse(raw) : [];
                 return Array.isArray(parsed) ? parsed : [];
             } catch (err) {
@@ -3888,13 +3955,17 @@
             }
         }
 
-        function savePendingWorkoutSubmissions(items) {
+        function savePendingWorkoutSubmissions(items, owner = currentStorageOwner()) {
             try {
+                const normalizedOwner = String(owner || "").trim().toLowerCase();
+                if (!normalizedOwner) return false;
+                const storageKey = accountStorageKey(PENDING_WORKOUT_SUBMISSIONS_KEY, normalizedOwner);
                 if (!items.length) {
-                    localStorage.removeItem(PENDING_WORKOUT_SUBMISSIONS_KEY);
+                    localStorage.removeItem(storageKey);
                     return true;
                 }
-                localStorage.setItem(PENDING_WORKOUT_SUBMISSIONS_KEY, JSON.stringify(items));
+                const ownedItems = items.map(item => ({ ...item, _storageOwner: normalizedOwner }));
+                localStorage.setItem(storageKey, JSON.stringify(ownedItems));
                 return true;
             } catch (err) {
                 console.error("pending 운동 기록 저장 실패", err);
@@ -3907,6 +3978,7 @@
             const next = pending.filter(item => item.submissionId !== payload.submissionId);
             next.push({
                 ...payload,
+                _storageOwner: currentStorageOwner(),
                 pendingQueuedAt: payload.pendingQueuedAt || Date.now(),
                 pendingAttempts: parseInt(payload.pendingAttempts, 10) || 0,
                 pendingLastAttemptAt: payload.pendingLastAttemptAt || 0,
@@ -3917,9 +3989,9 @@
             return saved;
         }
 
-        function removePendingWorkoutSubmission(submissionId) {
+        function removePendingWorkoutSubmission(submissionId, owner = currentStorageOwner()) {
             if (!submissionId) return;
-            savePendingWorkoutSubmissions(loadPendingWorkoutSubmissions().filter(item => item.submissionId !== submissionId));
+            savePendingWorkoutSubmissions(loadPendingWorkoutSubmissions(owner).filter(item => item.submissionId !== submissionId), owner);
         }
 
         function schedulePendingWorkoutRetry(delayMs = PENDING_WORKOUT_BACKGROUND_RETRY_MS) {
@@ -3934,9 +4006,11 @@
             }, delayMs);
         }
 
-        function loadPendingCardioSubmissions() {
+        function loadPendingCardioSubmissions(owner = currentStorageOwner()) {
             try {
-                const raw = localStorage.getItem(PENDING_CARDIO_SUBMISSIONS_KEY);
+                const normalizedOwner = String(owner || "").trim().toLowerCase();
+                if (!normalizedOwner) return [];
+                const raw = localStorage.getItem(accountStorageKey(PENDING_CARDIO_SUBMISSIONS_KEY, normalizedOwner));
                 const parsed = raw ? JSON.parse(raw) : [];
                 return Array.isArray(parsed) ? parsed : [];
             } catch (err) {
@@ -3945,13 +4019,17 @@
             }
         }
 
-        function savePendingCardioSubmissions(items) {
+        function savePendingCardioSubmissions(items, owner = currentStorageOwner()) {
             try {
+                const normalizedOwner = String(owner || "").trim().toLowerCase();
+                if (!normalizedOwner) return false;
+                const storageKey = accountStorageKey(PENDING_CARDIO_SUBMISSIONS_KEY, normalizedOwner);
                 if (!items.length) {
-                    localStorage.removeItem(PENDING_CARDIO_SUBMISSIONS_KEY);
+                    localStorage.removeItem(storageKey);
                     return true;
                 }
-                localStorage.setItem(PENDING_CARDIO_SUBMISSIONS_KEY, JSON.stringify(items));
+                const ownedItems = items.map(item => ({ ...item, _storageOwner: normalizedOwner }));
+                localStorage.setItem(storageKey, JSON.stringify(ownedItems));
                 return true;
             } catch (err) {
                 console.error("pending 유산소 기록 저장 실패", err);
@@ -3959,11 +4037,85 @@
             }
         }
 
+        function readLegacyPendingSubmissions(storageKey) {
+            try {
+                const raw = localStorage.getItem(storageKey);
+                const parsed = raw ? JSON.parse(raw) : [];
+                return Array.isArray(parsed) ? parsed : [];
+            } catch (err) {
+                console.warn("legacy pending 기록 로드 실패", err);
+                return [];
+            }
+        }
+
+        function mergePendingBySubmissionId(current, legacy) {
+            const merged = [...current];
+            const known = new Set(merged.map(item => item?.submissionId).filter(Boolean));
+            for (const item of legacy) {
+                if (!item?.submissionId || known.has(item.submissionId)) continue;
+                merged.push(item);
+                known.add(item.submissionId);
+            }
+            return merged;
+        }
+
+        function partitionLegacyPendingSubmissions(items, owner) {
+            const claimable = [];
+            const preserved = [];
+            for (const item of items) {
+                const itemOwner = String(item?._storageOwner || "").trim().toLowerCase();
+                if (!item?.submissionId || (itemOwner && itemOwner !== owner)) {
+                    preserved.push(item);
+                } else {
+                    claimable.push(item);
+                }
+            }
+            return { claimable, preserved };
+        }
+
+        function migrateLegacyPendingSubmissions() {
+            const owner = currentStorageOwner();
+            if (!owner) return false;
+            const workoutParts = partitionLegacyPendingSubmissions(readLegacyPendingSubmissions(PENDING_WORKOUT_SUBMISSIONS_KEY), owner);
+            const cardioParts = partitionLegacyPendingSubmissions(readLegacyPendingSubmissions(PENDING_CARDIO_SUBMISSIONS_KEY), owner);
+            const total = workoutParts.claimable.length + cardioParts.claimable.length;
+            if (!total) return false;
+
+            const accepted = confirm(`이 브라우저에 이전 버전의 미전송 운동 기록 ${total}개가 있습니다.\n${owner} 계정으로 복구할까요?\n\n취소하면 기록은 삭제하지 않고 그대로 보관합니다.`);
+            if (!accepted) return false;
+
+            let migrated = false;
+            if (workoutParts.claimable.length) {
+                const merged = mergePendingBySubmissionId(loadPendingWorkoutSubmissions(), workoutParts.claimable);
+                if (savePendingWorkoutSubmissions(merged)) {
+                    if (workoutParts.preserved.length) {
+                        localStorage.setItem(PENDING_WORKOUT_SUBMISSIONS_KEY, JSON.stringify(workoutParts.preserved));
+                    } else {
+                        localStorage.removeItem(PENDING_WORKOUT_SUBMISSIONS_KEY);
+                    }
+                    migrated = true;
+                }
+            }
+            if (cardioParts.claimable.length) {
+                const merged = mergePendingBySubmissionId(loadPendingCardioSubmissions(), cardioParts.claimable);
+                if (savePendingCardioSubmissions(merged)) {
+                    if (cardioParts.preserved.length) {
+                        localStorage.setItem(PENDING_CARDIO_SUBMISSIONS_KEY, JSON.stringify(cardioParts.preserved));
+                    } else {
+                        localStorage.removeItem(PENDING_CARDIO_SUBMISSIONS_KEY);
+                    }
+                    migrated = true;
+                }
+            }
+            return migrated;
+        }
+
         function queuePendingCardioSubmission(payload) {
             const pending = loadPendingCardioSubmissions();
             const next = pending.filter(item => item.submissionId !== payload.submissionId);
             next.push({
                 ...payload,
+                _storageOwner: currentStorageOwner(),
                 pendingQueuedAt: payload.pendingQueuedAt || Date.now(),
                 pendingAttempts: parseInt(payload.pendingAttempts, 10) || 0,
                 pendingLastAttemptAt: payload.pendingLastAttemptAt || 0,
@@ -3974,9 +4126,9 @@
             return saved;
         }
 
-        function removePendingCardioSubmission(submissionId) {
+        function removePendingCardioSubmission(submissionId, owner = currentStorageOwner()) {
             if (!submissionId) return;
-            savePendingCardioSubmissions(loadPendingCardioSubmissions().filter(item => item.submissionId !== submissionId));
+            savePendingCardioSubmissions(loadPendingCardioSubmissions(owner).filter(item => item.submissionId !== submissionId), owner);
         }
 
         function schedulePendingCardioRetry(delayMs = PENDING_WORKOUT_BACKGROUND_RETRY_MS) {
@@ -4123,23 +4275,31 @@
                 schedulePendingWorkoutRetry(PENDING_WORKOUT_RETRY_DELAY_MS);
                 return false;
             }
-            const pending = loadPendingWorkoutSubmissions();
+            const retryOwner = currentStorageOwner();
+            if (!retryOwner) return false;
+            const ownerStillActive = () => currentStorageOwner() === retryOwner;
+            const pending = loadPendingWorkoutSubmissions(retryOwner);
             if (!pending.length) return;
 
-            showWorkoutSaveState("기기에 보관됨 · 서버에 다시 저장 중");
+            if (ownerStillActive()) showWorkoutSaveState("기기에 보관됨 · 서버에 다시 저장 중");
             const remaining = [];
             let savedAny = false;
             let handledActive = false;
             const savedSubmissionIds = new Set();
             pendingWorkoutRetryInFlight = true;
             try {
-                for (const payload of pending) {
+                for (let index = 0; index < pending.length; index++) {
+                    if (!ownerStillActive()) {
+                        remaining.push(...pending.slice(index));
+                        break;
+                    }
+                    const payload = pending[index];
                     try {
                         const data = await submitWorkoutPayloadWithRetry(payload, options.attempts || 1);
-                        showWorkoutSaveState(data.sheetsConnected === false ? "서버 임시 저장 완료 · Sheets 연결 확인 필요" : "서버 저장 완료", true);
+                        if (ownerStillActive()) showWorkoutSaveState(data.sheetsConnected === false ? "서버 임시 저장 완료 · Sheets 연결 확인 필요" : "서버 저장 완료", true);
                         savedAny = true;
                         if (payload.submissionId) savedSubmissionIds.add(payload.submissionId);
-                        if (payload.submissionId && payload.submissionId === activeFinishPendingSubmissionId) {
+                        if (ownerStillActive() && payload.submissionId && payload.submissionId === activeFinishPendingSubmissionId) {
                             handledActive = true;
                             handleWorkoutFinishSaved(data, payload.submissionId);
                         }
@@ -4154,13 +4314,13 @@
                     }
                 }
 
-                const merged = reconcilePendingSubmissions(pending, remaining, loadPendingWorkoutSubmissions());
-                const savedRemaining = savePendingWorkoutSubmissions(merged);
-                if (merged.length) showWorkoutSaveState(savedRemaining ? "기기에 보관됨 · 연결되면 다시 저장합니다" : "기기 보관 실패 · 화면을 유지해주세요");
-                if (savedRemaining && merged.length) {
+                const merged = reconcilePendingSubmissions(pending, remaining, loadPendingWorkoutSubmissions(retryOwner));
+                const savedRemaining = savePendingWorkoutSubmissions(merged, retryOwner);
+                if (ownerStillActive() && merged.length) showWorkoutSaveState(savedRemaining ? "기기에 보관됨 · 연결되면 다시 저장합니다" : "기기 보관 실패 · 화면을 유지해주세요");
+                if (ownerStillActive() && savedRemaining && merged.length) {
                     schedulePendingWorkoutRetry(PENDING_WORKOUT_BACKGROUND_RETRY_MS);
                 }
-                if (savedAny && !handledActive) {
+                if (ownerStillActive() && savedAny && !handledActive) {
                     const draft = activeWorkoutDay ? null : await DraftManager.load();
                     if (draft?.submissionId && savedSubmissionIds.has(draft.submissionId)) {
                         clearActiveWorkoutDraft();
@@ -4170,6 +4330,7 @@
                 return savedAny;
             } finally {
                 pendingWorkoutRetryInFlight = false;
+                if (!ownerStillActive() && currentStorageOwner()) schedulePendingWorkoutRetry(500);
             }
         }
 
@@ -4179,21 +4340,29 @@
                 schedulePendingCardioRetry(PENDING_WORKOUT_RETRY_DELAY_MS);
                 return false;
             }
-            const pending = loadPendingCardioSubmissions();
+            const retryOwner = currentStorageOwner();
+            if (!retryOwner) return false;
+            const ownerStillActive = () => currentStorageOwner() === retryOwner;
+            const pending = loadPendingCardioSubmissions(retryOwner);
             if (!pending.length) return false;
 
-            showWorkoutSaveState("기기에 보관됨 · 서버에 다시 저장 중");
+            if (ownerStillActive()) showWorkoutSaveState("기기에 보관됨 · 서버에 다시 저장 중");
             const remaining = [];
             let savedAny = false;
             let handledActive = false;
             pendingCardioRetryInFlight = true;
             try {
-                for (const payload of pending) {
+                for (let index = 0; index < pending.length; index++) {
+                    if (!ownerStillActive()) {
+                        remaining.push(...pending.slice(index));
+                        break;
+                    }
+                    const payload = pending[index];
                     try {
                         const data = await submitCardioPayloadWithRetry(payload, options.attempts || 1);
-                        showWorkoutSaveState(data.sheetsConnected === false ? "서버 임시 저장 완료 · Sheets 연결 확인 필요" : "서버 저장 완료", true);
+                        if (ownerStillActive()) showWorkoutSaveState(data.sheetsConnected === false ? "서버 임시 저장 완료 · Sheets 연결 확인 필요" : "서버 저장 완료", true);
                         savedAny = true;
-                        if (payload.submissionId && payload.submissionId === activeCardioFinishPendingSubmissionId) {
+                        if (ownerStillActive() && payload.submissionId && payload.submissionId === activeCardioFinishPendingSubmissionId) {
                             handledActive = true;
                             handleCardioFinishSaved(data, payload);
                         }
@@ -4208,18 +4377,19 @@
                     }
                 }
 
-                const merged = reconcilePendingSubmissions(pending, remaining, loadPendingCardioSubmissions());
-                const savedRemaining = savePendingCardioSubmissions(merged);
-                if (merged.length) showWorkoutSaveState(savedRemaining ? "기기에 보관됨 · 연결되면 다시 저장합니다" : "기기 보관 실패 · 화면을 유지해주세요");
-                if (savedRemaining && merged.length) {
+                const merged = reconcilePendingSubmissions(pending, remaining, loadPendingCardioSubmissions(retryOwner));
+                const savedRemaining = savePendingCardioSubmissions(merged, retryOwner);
+                if (ownerStillActive() && merged.length) showWorkoutSaveState(savedRemaining ? "기기에 보관됨 · 연결되면 다시 저장합니다" : "기기 보관 실패 · 화면을 유지해주세요");
+                if (ownerStillActive() && savedRemaining && merged.length) {
                     schedulePendingCardioRetry(PENDING_WORKOUT_BACKGROUND_RETRY_MS);
                 }
-                if (savedAny && !handledActive) {
+                if (ownerStillActive() && savedAny && !handledActive) {
                     await fetchCardioLogs();
                 }
                 return savedAny;
             } finally {
                 pendingCardioRetryInFlight = false;
+                if (!ownerStillActive() && currentStorageOwner()) schedulePendingCardioRetry(500);
             }
         }
 
@@ -4273,6 +4443,19 @@
                 });
             }
 
+            function activeDraftStorageId(owner = currentStorageOwner()) {
+                return accountStorageKey(ACTIVE_WORKOUT_DRAFT_ID, owner);
+            }
+
+            function draftOwner(raw) {
+                return String(raw?.username || raw?.userId || "").trim().toLowerCase();
+            }
+
+            function draftBelongsToOwner(raw, owner = currentStorageOwner()) {
+                const normalizedOwner = String(owner || "").trim().toLowerCase();
+                return !!normalizedOwner && draftOwner(raw) === normalizedOwner;
+            }
+
             function normalizeDraft(raw) {
                 if (!raw || typeof raw !== "object") return null;
                 const routineSnapshot = raw.routineSnapshot || raw.dayObj;
@@ -4285,11 +4468,11 @@
                 const running = stopwatch.running !== undefined ? !!stopwatch.running : !stopwatch.paused;
 
                 return {
-                    id: ACTIVE_WORKOUT_DRAFT_ID,
+                    id: activeDraftStorageId(),
                     schemaVersion: 2,
                     draftId: raw.draftId || generateDraftId(),
                     submissionId: raw.submissionId || "",
-                    username: raw.username || authUser?.username || raw.userId || "single-user",
+                    username: draftOwner(raw),
                     date: raw.date || getLocalDateString(new Date(createdAt)),
                     status: raw.status || "active",
                     mode: raw.mode === "free" || raw.dayId === "Free Workout" ? "free" : "routine",
@@ -4323,14 +4506,15 @@
                     dayId: draft.dayId,
                     status: draft.status,
                     updatedAt: draft.updatedAt,
+                    username: draft.username,
                     storageMode
                 };
-                localStorage.setItem(ACTIVE_WORKOUT_DRAFT_SIGNAL_KEY, JSON.stringify(signal));
+                localStorage.setItem(accountStorageKey(ACTIVE_WORKOUT_DRAFT_SIGNAL_KEY), JSON.stringify(signal));
             }
 
             function readSignal() {
                 try {
-                    const raw = localStorage.getItem(ACTIVE_WORKOUT_DRAFT_SIGNAL_KEY);
+                    const raw = localStorage.getItem(accountStorageKey(ACTIVE_WORKOUT_DRAFT_SIGNAL_KEY));
                     return raw ? JSON.parse(raw) : null;
                 } catch (_) {
                     return null;
@@ -4338,36 +4522,51 @@
             }
 
             function saveFallback(draft, storageMode = "localStorage") {
-                localStorage.setItem(ACTIVE_WORKOUT_DRAFT_FALLBACK_KEY, JSON.stringify(draft));
+                localStorage.setItem(accountStorageKey(ACTIVE_WORKOUT_DRAFT_FALLBACK_KEY), JSON.stringify(draft));
                 writeSignal(draft, storageMode);
             }
 
             function loadFallback() {
                 try {
-                    const raw = localStorage.getItem(ACTIVE_WORKOUT_DRAFT_FALLBACK_KEY);
-                    return normalizeDraft(raw ? JSON.parse(raw) : null);
+                    const raw = localStorage.getItem(accountStorageKey(ACTIVE_WORKOUT_DRAFT_FALLBACK_KEY));
+                    const parsed = raw ? JSON.parse(raw) : null;
+                    return draftBelongsToOwner(parsed) ? normalizeDraft(parsed) : null;
                 } catch (err) {
                     console.warn("draft fallback load failed", err);
                     return null;
                 }
             }
 
-            function loadLegacy() {
-                try {
-                    const raw = localStorage.getItem(LEGACY_ACTIVE_WORKOUT_DRAFT_KEY);
-                    return normalizeDraft(raw ? JSON.parse(raw) : null);
-                } catch (err) {
-                    console.warn("legacy draft load failed", err);
-                    return null;
+            function loadOwnedLegacyFallback() {
+                const drafts = [];
+                for (const key of [ACTIVE_WORKOUT_DRAFT_FALLBACK_KEY, LEGACY_ACTIVE_WORKOUT_DRAFT_KEY]) {
+                    try {
+                        const raw = localStorage.getItem(key);
+                        const parsed = raw ? JSON.parse(raw) : null;
+                        if (draftBelongsToOwner(parsed)) drafts.push(normalizeDraft(parsed));
+                    } catch (err) {
+                        console.warn("legacy draft load failed", err);
+                    }
                 }
+                return pickLatest(drafts);
             }
 
             async function loadIndexedDb() {
                 try {
-                    const result = await withStore("readonly", store => requestToPromise(store.get(ACTIVE_WORKOUT_DRAFT_ID)));
-                    return normalizeDraft(result);
+                    const result = await withStore("readonly", store => requestToPromise(store.get(activeDraftStorageId())));
+                    return draftBelongsToOwner(result) ? normalizeDraft(result) : null;
                 } catch (err) {
                     console.warn("draft IndexedDB load failed", err);
+                    return null;
+                }
+            }
+
+            async function loadOwnedLegacyIndexedDb() {
+                try {
+                    const result = await withStore("readonly", store => requestToPromise(store.get(ACTIVE_WORKOUT_DRAFT_ID)));
+                    return draftBelongsToOwner(result) ? normalizeDraft(result) : null;
+                } catch (err) {
+                    console.warn("legacy draft IndexedDB load failed", err);
                     return null;
                 }
             }
@@ -4375,6 +4574,7 @@
             function pickLatest(drafts) {
                 return drafts
                     .filter(Boolean)
+                    .filter(draft => draftBelongsToOwner(draft))
                     .filter(draft => draft.status === "active")
                     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] || null;
             }
@@ -4383,26 +4583,22 @@
                 hasDraftSignal() {
                     return !!(
                         readSignal()
-                        || localStorage.getItem(ACTIVE_WORKOUT_DRAFT_FALLBACK_KEY)
-                        || localStorage.getItem(LEGACY_ACTIVE_WORKOUT_DRAFT_KEY)
+                        || localStorage.getItem(accountStorageKey(ACTIVE_WORKOUT_DRAFT_FALLBACK_KEY))
+                        || loadOwnedLegacyFallback()
                     );
                 },
                 async load() {
                     const draft = pickLatest([
                         await loadIndexedDb(),
+                        await loadOwnedLegacyIndexedDb(),
                         loadFallback(),
-                        loadLegacy()
+                        loadOwnedLegacyFallback()
                     ]);
-                    if (draft && draft.schemaVersion >= 2) {
-                        try {
-                            localStorage.removeItem(LEGACY_ACTIVE_WORKOUT_DRAFT_KEY);
-                        } catch (_) {}
-                    }
                     return draft;
                 },
                 async save(draft) {
                     const normalized = normalizeDraft(draft);
-                    if (!normalized) return false;
+                    if (!normalized || !draftBelongsToOwner(normalized)) return false;
                     try {
                         await withStore("readwrite", store => store.put(normalized));
                         writeSignal(normalized, "indexedDB");
@@ -4420,7 +4616,7 @@
                 },
                 saveSyncFallback(draft) {
                     const normalized = normalizeDraft(draft);
-                    if (!normalized) return false;
+                    if (!normalized || !draftBelongsToOwner(normalized)) return false;
                     try {
                         saveFallback(normalized, "syncFallback");
                         return true;
@@ -4430,14 +4626,33 @@
                     }
                 },
                 async clear() {
-                    localStorage.removeItem(ACTIVE_WORKOUT_DRAFT_SIGNAL_KEY);
-                    localStorage.removeItem(ACTIVE_WORKOUT_DRAFT_FALLBACK_KEY);
-                    localStorage.removeItem(LEGACY_ACTIVE_WORKOUT_DRAFT_KEY);
+                    const owner = currentStorageOwner();
+                    const scopedId = activeDraftStorageId(owner);
+                    localStorage.removeItem(accountStorageKey(ACTIVE_WORKOUT_DRAFT_SIGNAL_KEY, owner));
+                    localStorage.removeItem(accountStorageKey(ACTIVE_WORKOUT_DRAFT_FALLBACK_KEY, owner));
+
+                    let removedOwnedLegacy = false;
+                    for (const key of [ACTIVE_WORKOUT_DRAFT_FALLBACK_KEY, LEGACY_ACTIVE_WORKOUT_DRAFT_KEY]) {
+                        try {
+                            const raw = localStorage.getItem(key);
+                            const parsed = raw ? JSON.parse(raw) : null;
+                            if (draftBelongsToOwner(parsed, owner)) {
+                                localStorage.removeItem(key);
+                                removedOwnedLegacy = true;
+                            }
+                        } catch (_) {}
+                    }
                     try {
-                        await withStore("readwrite", store => store.delete(ACTIVE_WORKOUT_DRAFT_ID));
+                        await withStore("readwrite", store => store.delete(scopedId));
+                        const legacy = await withStore("readonly", store => requestToPromise(store.get(ACTIVE_WORKOUT_DRAFT_ID)));
+                        if (draftBelongsToOwner(legacy, owner)) {
+                            await withStore("readwrite", store => store.delete(ACTIVE_WORKOUT_DRAFT_ID));
+                            removedOwnedLegacy = true;
+                        }
                     } catch (err) {
                         console.warn("draft IndexedDB clear failed", err);
                     }
+                    if (removedOwnedLegacy) localStorage.removeItem(ACTIVE_WORKOUT_DRAFT_SIGNAL_KEY);
                 }
             };
         })();
@@ -4537,12 +4752,12 @@
             }, delayMs);
         }
 
-        function clearActiveWorkoutDraft() {
+        function clearActiveWorkoutDraft(options = {}) {
             if (activeWorkoutDraftSaveTimer) {
                 clearTimeout(activeWorkoutDraftSaveTimer);
                 activeWorkoutDraftSaveTimer = null;
             }
-            removePendingWorkoutSubmission(activeWorkoutSubmissionId);
+            if (!options.preservePending) removePendingWorkoutSubmission(activeWorkoutSubmissionId);
             activeWorkoutDraftId = null;
             activeWorkoutDraftCreatedAt = null;
             activeWorkoutSubmissionId = null;

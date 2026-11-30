@@ -8,6 +8,7 @@ import math
 import os
 import re
 import secrets
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -47,6 +48,7 @@ APP_BUILD_COMMIT = os.environ.get("RENDER_GIT_COMMIT") or os.environ.get("SOURCE
 _SHEETS_STORE = None
 _AUTH_SESSION_CACHE = {}
 _STATE_CACHE = {}
+_AUTH_REGISTRATION_LOCK = threading.Lock()
 
 
 class RoutineProgressSaveError(RuntimeError):
@@ -1148,8 +1150,8 @@ def append_auth_user_and_session(auth_state, user, session):
 
     store = sheets_store()
     if store.connected:
-        store.append_session(session)
         store.append_user(user)
+        store.append_session(session)
 
     users.append(user)
     sessions.append(session)
@@ -1594,10 +1596,11 @@ def state_file_for_username(username=""):
 def load_file_state(username=""):
     state_path = state_file_for_username(username)
     state = load_json(state_path, None)
-    if not isinstance(state, dict) and normalize_username(username):
-        state = load_json(STATE_FILE, None)
     if not isinstance(state, dict):
-        active_gym_id, gyms = load_legacy_gyms()
+        if normalize_username(username):
+            active_gym_id, gyms = DEFAULT_GYM["id"], [copy.deepcopy(DEFAULT_GYM)]
+        else:
+            active_gym_id, gyms = load_legacy_gyms()
         state = {
             "oneRms": copy.deepcopy(DEFAULT_ONE_RMS),
             "logs": [],
@@ -2814,40 +2817,44 @@ def auth_status():
 
 @app.route("/api/auth/register", methods=["POST"])
 def auth_register():
-    auth_state = load_auth_state()
-
-    if has_users(auth_state):
-        return jsonify({"error": "이미 계정이 있습니다. 로그인해주세요."}), 409
-
     body = request.get_json(silent=True) or {}
     raw_username = str(body.get("username") or "").strip()
     username = normalize_username(raw_username)
     password = str(body.get("password") or "")
     display_name = str(body.get("displayName") or username).strip()
 
-    if not re.fullmatch(r"[A-Za-z]{2,}", raw_username):
-        return jsonify({"error": "아이디는 영문 알파벳 2글자 이상으로 입력해주세요."}), 400
-    if len(password) < 4:
-        return jsonify({"error": "비밀번호는 4글자 이상으로 입력해주세요."}), 400
+    if not re.fullmatch(r"[A-Za-z]{2,32}", raw_username):
+        return jsonify({"error": "아이디는 영문 알파벳 2~32자로 입력해주세요."}), 400
+    if not 8 <= len(password) <= 128:
+        return jsonify({"error": "비밀번호는 8~128자로 입력해주세요."}), 400
 
-    salt, password_hash = hash_password(password)
-    user = normalize_user({
-        "id": f"user_{int(time.time() * 1000)}",
-        "username": username,
-        "displayName": display_name or username,
-        "passwordSalt": salt,
-        "passwordHash": password_hash,
-        "iterations": AUTH_PASSWORD_ITERATIONS,
-        "active": True,
-        "createdAt": now_iso(),
-        "lastLoginAt": now_iso(),
-    })
-    token, session = create_session_for_user(user)
-    try:
-        append_auth_user_and_session(auth_state, user, session)
-    except Exception as exc:
-        print(f"[warn] failed to create auth account: {exc}")
-        return jsonify({"error": "계정 저장에 실패했습니다. 잠시 후 다시 시도해주세요."}), 503
+    with _AUTH_REGISTRATION_LOCK:
+        auth_state = load_auth_state()
+        if any(normalize_username(item.get("username")) == username for item in auth_state.get("users", [])):
+            return jsonify({"error": "이미 사용 중인 아이디입니다."}), 409
+
+        store = sheets_store()
+        if REQUIRE_SHEETS_FOR_FINISH and not store.connected:
+            return jsonify({"error": "계정 저장소에 연결하지 못했습니다. 잠시 후 다시 시도해주세요."}), 503
+
+        salt, password_hash = hash_password(password)
+        user = normalize_user({
+            "id": f"user_{secrets.token_hex(12)}",
+            "username": username,
+            "displayName": display_name or username,
+            "passwordSalt": salt,
+            "passwordHash": password_hash,
+            "iterations": AUTH_PASSWORD_ITERATIONS,
+            "active": True,
+            "createdAt": now_iso(),
+            "lastLoginAt": now_iso(),
+        })
+        token, session = create_session_for_user(user)
+        try:
+            append_auth_user_and_session(auth_state, user, session)
+        except Exception as exc:
+            print(f"[warn] failed to create auth account: {exc}")
+            return jsonify({"error": "계정 저장에 실패했습니다. 잠시 후 다시 시도해주세요."}), 503
 
     response = make_response(jsonify({
         "authenticated": True,
