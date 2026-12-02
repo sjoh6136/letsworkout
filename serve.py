@@ -17,7 +17,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from flask import Flask, g, jsonify, make_response, request, send_from_directory
 from workout_log_edits import edit_saved_log, row_version, EditConflict
 from progression_choices import (validate_choices, session_choice, choice_succeeded,
-                                 attach_choices, load_choices, atomic_save, required_set_logs)
+                                 attach_choices, load_choices, atomic_save, required_set_logs,
+                                 row_cells)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -49,9 +50,14 @@ _SHEETS_STORE = None
 _AUTH_SESSION_CACHE = {}
 _STATE_CACHE = {}
 _AUTH_REGISTRATION_LOCK = threading.Lock()
+_ROUTINE_PROGRESS_LOCK = threading.RLock()
 
 
 class RoutineProgressSaveError(RuntimeError):
+    pass
+
+
+class RoutineProgressConflictError(RoutineProgressSaveError):
     pass
 
 
@@ -154,6 +160,10 @@ def now_dt():
 
 def now_iso():
     return now_dt().isoformat(timespec="seconds")
+
+
+def routine_progress_revision():
+    return f"{now_dt().isoformat(timespec='microseconds')}#{secrets.token_hex(4)}"
 
 
 def parse_iso_dt(value):
@@ -640,20 +650,50 @@ class GoogleSheetsStore:
                 "blockLength": sheet_int(row[3], DEFAULT_ROUTINE_PROGRESS_ENTRY["blockLength"]),
                 "baselineLogCount": sheet_int(row[4], DEFAULT_ROUTINE_PROGRESS_ENTRY["baselineLogCount"]),
                 "startedAt": str(row[5]).strip(),
+                "updatedAt": str(row[6]).strip(),
                 "activeCycleId": str(row[7]).strip(),
                 "versionCycles": row[8],
             }
         return progress
 
-    def save_routine_progress(self, progress, username="", user_id=""):
+    def save_routine_progress(self, progress, username="", user_id="", splits=None):
         actor = self.sheet_actor(username, user_id)
         self.ensure_user_tabs(actor, user_id)
         progress_sheet = self.worksheet(self.ROUTINE_PROGRESS_TAB, rows=100, cols=9)
-        rows = []
-        updated_at = now_iso()
-        for split in ROUTINE_SPLITS:
+        selected_splits = []
+        for raw_split in ROUTINE_SPLITS if splits is None else splits:
+            split = str(sheet_int(raw_split, 0))
+            if split in ROUTINE_SPLITS and split not in selected_splits:
+                selected_splits.append(split)
+        if not selected_splits:
+            return
+
+        existing_by_split = {}
+        for sheet_row, existing in enumerate(progress_sheet.get("A2:I") or [], start=2):
+            existing = (existing or []) + [""] * 9
+            if normalize_username(existing[0]) != actor:
+                continue
+            split = str(sheet_int(existing[1], 0))
+            if split in ROUTINE_SPLITS:
+                # The loader also lets the last legacy duplicate win.
+                existing_by_split[split] = (sheet_row, existing)
+
+        updated_at = routine_progress_revision()
+        requests = []
+        appended_rows = []
+        for split in selected_splits:
             entry = normalize_routine_progress_entry((progress or {}).get(split), split)
-            rows.append([
+            existing = existing_by_split.get(split)
+            expected_updated_at = str(entry.get("updatedAt") or "").strip()
+            current_updated_at = str(existing[1][6]).strip() if existing else ""
+            if (existing and current_updated_at != expected_updated_at) or (not existing and expected_updated_at):
+                raise RoutineProgressConflictError(
+                    "다른 기기에서 진행 위치가 변경되었습니다. 새로고침 후 다시 시도해주세요."
+                )
+
+            entry["updatedAt"] = updated_at
+            progress[split] = entry
+            row = [
                 actor,
                 split,
                 entry.get("version", ""),
@@ -663,8 +703,31 @@ class GoogleSheetsStore:
                 updated_at,
                 entry.get("activeCycleId", ""),
                 json.dumps(entry.get("versionCycles", []), ensure_ascii=False, sort_keys=True),
-            ])
-        self.replace_actor_rows(progress_sheet, "A2:I", self.ROUTINE_PROGRESS_HEADER, rows, actor, 0)
+            ]
+            if existing:
+                sheet_row = existing[0]
+                requests.append({"updateCells": {
+                    "range": {
+                        "sheetId": progress_sheet.id,
+                        "startRowIndex": sheet_row - 1,
+                        "endRowIndex": sheet_row,
+                        "startColumnIndex": 0,
+                        "endColumnIndex": len(self.ROUTINE_PROGRESS_HEADER),
+                    },
+                    "rows": [row_cells(row)],
+                    "fields": "userEnteredValue",
+                }})
+            else:
+                appended_rows.append(row)
+
+        if appended_rows:
+            requests.append({"appendCells": {
+                "sheetId": progress_sheet.id,
+                "rows": [row_cells(row) for row in appended_rows],
+                "fields": "userEnteredValue",
+            }})
+        if requests:
+            self.spreadsheet.batch_update({"requests": requests})
 
     def load_gyms(self, username="", user_id=""):
         actor = self.sheet_actor(username, user_id)
@@ -1951,24 +2014,35 @@ def load_routine_progress(username="", user_id=""):
     return normalize_routine_progress(progress)
 
 
-def save_routine_progress(progress, username="", user_id=""):
-    username = normalize_username(username)
-    all_settings = load_json(ROUTINE_PROGRESS_FILE, {})
-    if not isinstance(all_settings, dict):
-        all_settings = {}
-    key = routine_progress_key(username, user_id)
-    all_settings[key] = normalize_routine_progress(progress)
-    store = sheets_store()
-    if username and not store.connected:
-        raise RoutineProgressSaveError("Google Sheets 연결이 끊겨 진행 위치를 저장하지 못했습니다.")
-    if username:
-        try:
-            store.save_routine_progress(all_settings[key], username, user_id)
-        except Exception as exc:
-            print(f"[warn] failed to save routine progress to Google Sheets: {exc}")
-            raise RoutineProgressSaveError("진행 위치를 Google Sheets에 저장하지 못했습니다.") from exc
-    save_json(ROUTINE_PROGRESS_FILE, all_settings)
-    return all_settings[key]
+def save_routine_progress(progress, username="", user_id="", splits=None):
+    with _ROUTINE_PROGRESS_LOCK:
+        username = normalize_username(username)
+        all_settings = load_json(ROUTINE_PROGRESS_FILE, {})
+        if not isinstance(all_settings, dict):
+            all_settings = {}
+        key = routine_progress_key(username, user_id)
+        incoming_progress = normalize_routine_progress(progress)
+        store = sheets_store()
+        if username and not store.connected:
+            raise RoutineProgressSaveError("Google Sheets 연결이 끊겨 진행 위치를 저장하지 못했습니다.")
+        if username:
+            try:
+                latest_progress = normalize_routine_progress(store.load_routine_progress(username, user_id))
+                selected_splits = [normalize_split_key(split) for split in
+                                   (ROUTINE_SPLITS if splits is None else splits)]
+                for split in selected_splits:
+                    latest_progress[split] = incoming_progress[split]
+                all_settings[key] = latest_progress
+                store.save_routine_progress(all_settings[key], username, user_id, splits=selected_splits)
+            except RoutineProgressConflictError:
+                raise
+            except Exception as exc:
+                print(f"[warn] failed to save routine progress to Google Sheets: {exc}")
+                raise RoutineProgressSaveError("진행 위치를 Google Sheets에 저장하지 못했습니다.") from exc
+        else:
+            all_settings[key] = incoming_progress
+        save_json(ROUTINE_PROGRESS_FILE, all_settings)
+        return all_settings[key]
 
 
 def active_routine_progress(progress, split):
@@ -2113,6 +2187,7 @@ def routine_progress_payload(state, username="", user_id="", progress=None, rout
             "blockLength": block_length,
             "baselineLogCount": position["baseline"],
             "startedAt": entry.get("startedAt", ""),
+            "updatedAt": entry.get("updatedAt", ""),
             "activeCycleId": entry.get("activeCycleId", ""),
             "versionCycles": entry.get("versionCycles", []),
             "week": position["week"],
@@ -3004,6 +3079,12 @@ def routine_progress():
         body = request.get_json(silent=True) or {}
         split = normalize_split_key(body.get("split", state["oneRms"].get("activeSplit", 5)))
         current = normalize_routine_progress_entry(progress.get(split), split)
+        expected_updated_at = str(body.get("expectedUpdatedAt") or "").strip()
+        if expected_updated_at != str(current.get("updatedAt") or "").strip():
+            return jsonify({
+                "error": "다른 기기에서 진행 위치가 변경되었습니다. 최신 상태를 불러온 뒤 다시 시도해주세요.",
+                "retryable": False,
+            }), 409
         previous_version = current.get("version")
         if body.get("reset"):
             current["baselineLogCount"] = split_log_count(state, split)
@@ -3020,7 +3101,9 @@ def routine_progress():
             current["blockLength"] = as_int(body.get("blockLength"), current.get("blockLength", 12))
         progress[split] = normalize_routine_progress_entry(current, split)
         try:
-            progress = save_routine_progress(progress, username, user_id)
+            progress = save_routine_progress(progress, username, user_id, splits=[split])
+        except RoutineProgressConflictError as exc:
+            return jsonify({"error": str(exc), "retryable": False}), 409
         except RoutineProgressSaveError as exc:
             return jsonify({"error": str(exc), "retryable": True}), 503
     routines = routines_for_progress(progress)
@@ -3044,6 +3127,12 @@ def two_day_program():
     if request.method == "POST":
         body = request.get_json(silent=True) or {}
         current = normalize_routine_progress_entry(progress.get("2"), 2)
+        expected_updated_at = str(body.get("expectedUpdatedAt") or "").strip()
+        if expected_updated_at != str(current.get("updatedAt") or "").strip():
+            return jsonify({
+                "error": "다른 기기에서 진행 위치가 변경되었습니다. 최신 상태를 불러온 뒤 다시 시도해주세요.",
+                "retryable": False,
+            }), 409
         previous_version = current.get("version")
         if body.get("reset"):
             current["baselineLogCount"] = split_log_count(state, 2)
@@ -3060,7 +3149,9 @@ def two_day_program():
             current["blockLength"] = as_int(body.get("blockLength"), current.get("blockLength", 12))
         progress["2"] = normalize_routine_progress_entry(current, 2)
         try:
-            progress = save_routine_progress(progress, username, user_id)
+            progress = save_routine_progress(progress, username, user_id, splits=["2"])
+        except RoutineProgressConflictError as exc:
+            return jsonify({"error": str(exc), "retryable": False}), 409
         except RoutineProgressSaveError as exc:
             return jsonify({"error": str(exc), "retryable": True}), 503
     routines = routines_for_progress(progress)

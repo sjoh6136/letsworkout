@@ -144,6 +144,8 @@ Google Sheets의 공용 테이블을 username으로 필터링한다. 사용자�
 - `Routine_Progress`
 - `Cardio_Logs`
 
+`Routine_Progress`는 정규화된 `username + split` 행만 갱신하고, 없는 행만 원자적으로 추가한다. 공용 탭 전체를 지우고 다시 쓰지 않으며, 조회 이후 `UpdatedAt`이 바뀐 오래된 동일 분할 저장은 거절한다.
+
 `Workout_Logs` A-M 컬럼 순서:
 
 | 열 | 값 |

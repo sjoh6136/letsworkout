@@ -3489,7 +3489,7 @@
         let routineProgressLoaded = false;
         let pendingRoutineRestartSplit = null;
         let twoDayProgram = { version: "ver.1", nextVersion: "ver.2", week: 1, blockLength: 12,
-            baselineLogCount: 0, activeCycleId: "", versionCycles: [], phase: "training" };
+            baselineLogCount: 0, updatedAt: "", activeCycleId: "", versionCycles: [], phase: "training" };
         let completedLogs = [];
         let cardioLogs = [];
         let replacementLogs = [];
@@ -4968,6 +4968,7 @@
                 nextVersion: splitKey === "2" ? "ver.2" : "",
                 blockLength: 12,
                 baselineLogCount: 0,
+                updatedAt: "",
                 activeCycleId: "",
                 versionCycles: [],
                 week: 1,
@@ -5193,6 +5194,7 @@
 
         async function resetRoutineProgress(split, options = {}) {
             const splitNum = parseInt(split, 10) || parseInt(oneRms.activeSplit, 10) || 5;
+            const expectedUpdatedAt = String(getRoutineProgress(splitNum).updatedAt || "");
             if (!options.skipConfirm) {
                 const ok = confirm(`기존 운동 기록은 삭제되지 않습니다.\n${splitNum}분할 진행 위치만 W1D1로 다시 시작합니다.\nPrevious와 과부하 기준은 기존 기록을 참고합니다.`);
                 if (!ok) return;
@@ -5208,9 +5210,13 @@
                 const res = await apiFetch("/api/routine-progress", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ split: splitNum, reset: true })
+                    body: JSON.stringify({ split: splitNum, reset: true, expectedUpdatedAt })
                 });
-                if (!res.ok) throw new Error(`Routine progress reset failed: ${res.status}`);
+                if (!res.ok) {
+                    const err = new Error(`Routine progress reset failed: ${res.status}`);
+                    err.status = res.status;
+                    throw err;
+                }
                 const data = await res.json();
                 applyRoutineProgressPayload(data);
                 if (splitNum === parseInt(oneRms.activeSplit, 10)) {
@@ -5223,6 +5229,13 @@
                 alert("W1D1로 다시 시작합니다.");
             } catch (err) {
                 console.error("진행 위치 리셋 실패", err);
+                if (err.status === 409) {
+                    await fetchRoutineProgressStatus();
+                    updateRecommendationUI();
+                    renderSplitSelectorGrid();
+                    alert("다른 기기에서 진행 위치가 변경되어 최신 상태를 불러왔습니다. 다시 시도해주세요.");
+                    return;
+                }
                 alert("진행 위치 리셋에 실패했습니다. 잠시 후 다시 시도해주세요.");
             } finally {
                 if (button) {
@@ -5950,9 +5963,14 @@
                 const res = await apiFetch("/api/routine-progress", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ split: 2, version, cycleId: requestedCycle?.id || "", reset: !!options.reset })
+                    body: JSON.stringify({ split: 2, version, cycleId: requestedCycle?.id || "",
+                        reset: !!options.reset, expectedUpdatedAt: String(previousProgram.updatedAt || "") })
                 });
-                if (!res.ok) throw new Error(`2분할 버전 변경 실패: ${res.status}`);
+                if (!res.ok) {
+                    const err = new Error(`2분할 버전 변경 실패: ${res.status}`);
+                    err.status = res.status;
+                    throw err;
+                }
                 const data = await res.json();
                 applyRoutineProgressPayload(data);
                 if (data.status?.nextRecommendedDay) {
@@ -5971,6 +5989,15 @@
                 renderSplitSelectorGrid();
             } catch (err) {
                 console.error("2분할 버전 변경 실패", err);
+                if (err.status === 409) {
+                    await fetchRoutineProgressStatus();
+                    await fetchRoutine();
+                    await fetchStatus();
+                    updateRecommendationUI();
+                    renderSplitSelectorGrid();
+                    alert("다른 기기에서 프로그램이 변경되어 최신 상태를 불러왔습니다. 다시 시도해주세요.");
+                    return;
+                }
                 if (hadPreviousProgress) {
                     routineProgress["2"] = previousProgress;
                 } else {

@@ -231,6 +231,7 @@ Do not add replacement metadata to `Workout_Logs`. A replaced workout still writ
 Routine progress state is stored separately:
 
 - `Routine_Progress`: one row per username/split, with selected 2-split `ver.1`/`ver.2`, block length, and baseline log count for restarting W1D1 without deleting workout logs
+- Save `Routine_Progress` by updating only the exact normalized username/split row, or atomically appending it when missing. Never clear and rewrite the shared tab. Reject a stale same-split save when `UpdatedAt` changed after the request loaded it.
 
 Do not store routine progress state in `Workout_Logs` or `Setting_1RM`.
 

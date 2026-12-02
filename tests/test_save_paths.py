@@ -1,9 +1,12 @@
 import ast
 import copy
+import json
 import runpy
 import sys
+import threading
 import types
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import patch
 from pathlib import Path
 
@@ -72,30 +75,202 @@ class SavePathsTests(unittest.TestCase):
     def test_routine_progress_requires_authoritative_sheet_write(self):
         error_node = next(n for n in SOURCE.body if isinstance(n, ast.ClassDef)
                           and n.name == "RoutineProgressSaveError")
+        conflict_node = next(n for n in SOURCE.body if isinstance(n, ast.ClassDef)
+                             and n.name == "RoutineProgressConflictError")
         save_node = next(n for n in SOURCE.body if isinstance(n, ast.FunctionDef)
                          and n.name == "save_routine_progress")
         local_writes = []
         class Store:
             connected = True
-            def save_routine_progress(self, *args):
+            def load_routine_progress(self, *args, **kwargs):
+                return {}
+            def save_routine_progress(self, *args, **kwargs):
                 raise OSError("sheet write failed")
         ns = {
+            "_ROUTINE_PROGRESS_LOCK": threading.RLock(),
             "normalize_username": lambda value: str(value).lower(),
             "load_json": lambda *args: {"alice": {"2": {"version": "ver.1"}}},
             "normalize_routine_progress": lambda value: copy.deepcopy(value),
+            "normalize_split_key": lambda value: str(value),
+            "ROUTINE_SPLITS": ("2", "3", "4", "5"),
             "routine_progress_key": lambda *args: "alice",
             "sheets_store": lambda: Store(),
             "save_json": lambda *args: local_writes.append(args),
             "ROUTINE_PROGRESS_FILE": "routine-progress.json",
         }
-        exec(compile(ast.Module(body=[error_node, save_node], type_ignores=[]), "progress-save", "exec"), ns)
+        exec(compile(ast.Module(body=[error_node, conflict_node, save_node], type_ignores=[]), "progress-save", "exec"), ns)
         with self.assertRaises(ns["RoutineProgressSaveError"]):
-            ns["save_routine_progress"]({"2": {"version": "ver.2"}}, "alice")
+            ns["save_routine_progress"]({"2": {"version": "ver.2"}}, "alice", splits=["2"])
         self.assertEqual(local_writes, [])
         Store.connected = False
         with self.assertRaises(ns["RoutineProgressSaveError"]):
-            ns["save_routine_progress"]({"2": {"version": "ver.2"}}, "alice")
+            ns["save_routine_progress"]({"2": {"version": "ver.2"}}, "alice", splits=["2"])
         self.assertEqual(local_writes, [])
+
+    def test_routine_progress_api_requires_client_revision(self):
+        source_text = (ROOT / "serve.py").read_text(encoding="utf-8-sig")
+        payload_node = next(n for n in SOURCE.body if isinstance(n, ast.FunctionDef)
+                            and n.name == "routine_progress_payload")
+        self.assertIn('"updatedAt": entry.get("updatedAt", "")',
+                      ast.get_source_segment(source_text, payload_node))
+        for name in ("routine_progress", "two_day_program"):
+            node = next(n for n in SOURCE.body if isinstance(n, ast.FunctionDef) and n.name == name)
+            route_source = ast.get_source_segment(source_text, node)
+            self.assertIn('body.get("expectedUpdatedAt")', route_source)
+            self.assertIn('"retryable": False', route_source)
+
+    def routine_progress_store_method(self, revisions=None):
+        node = next(n for n in store_class.body if isinstance(n, ast.FunctionDef)
+                    and n.name == "save_routine_progress")
+        conflict = type("RoutineProgressConflictError", (RuntimeError,), {})
+        revisions = iter(revisions or ["2026-12-02T12:00:00.000001+09:00#revision"])
+
+        def normalized(entry, split):
+            return {
+                "version": "ver.1" if str(split) == "2" else "",
+                "blockLength": 12,
+                "baselineLogCount": 0,
+                "startedAt": "",
+                "activeCycleId": "",
+                "versionCycles": [],
+                **copy.deepcopy(entry or {}),
+            }
+
+        ns = {
+            "ROUTINE_SPLITS": ("2", "3", "4", "5"),
+            "DEFAULT_ROUTINE_PROGRESS_ENTRY": {"blockLength": 12, "baselineLogCount": 0},
+            "sheet_int": lambda value, default=0: int(value) if str(value).strip() else default,
+            "as_int": lambda value, default=0: int(value) if str(value).strip() else default,
+            "normalize_username": lambda value: str(value).strip().lower(),
+            "normalize_routine_progress_entry": normalized,
+            "RoutineProgressConflictError": conflict,
+            "routine_progress_revision": lambda: next(revisions),
+            "row_cells": lambda values: {"values": [
+                {"userEnteredValue": {"stringValue": str(value)}} for value in values
+            ]},
+            "json": json,
+        }
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "progress-store", "exec"), ns)
+        return ns["save_routine_progress"], conflict
+
+    @staticmethod
+    def routine_progress_store(rows):
+        class Sheet:
+            id = 77
+            def get(self, range_name):
+                if range_name != "A2:I":
+                    raise AssertionError(range_name)
+                return copy.deepcopy(rows)
+            def clear(self):
+                raise AssertionError("Routine_Progress must never be cleared")
+
+        class Spreadsheet:
+            def __init__(self):
+                self.calls = []
+            def batch_update(self, body):
+                self.calls.append(copy.deepcopy(body))
+                for request in body["requests"]:
+                    if "updateCells" in request:
+                        update = request["updateCells"]
+                        index = update["range"]["startRowIndex"] - 1
+                        rows[index] = [
+                            cell["userEnteredValue"].get("stringValue", "")
+                            for cell in update["rows"][0]["values"]
+                        ]
+                    elif "appendCells" in request:
+                        rows.extend([
+                            [cell["userEnteredValue"].get("stringValue", "")
+                             for cell in row["values"]]
+                            for row in request["appendCells"]["rows"]
+                        ])
+
+        sheet = Sheet()
+        spreadsheet = Spreadsheet()
+        store = types.SimpleNamespace(
+            ROUTINE_PROGRESS_TAB="Routine_Progress",
+            ROUTINE_PROGRESS_HEADER=["Username", "Split", "Version", "BlockLength",
+                                     "BaselineLogCount", "StartedAt", "UpdatedAt",
+                                     "ActiveCycleId", "VersionCyclesJson"],
+            spreadsheet=spreadsheet,
+            sheet_actor=lambda username="", user_id="": str(username or user_id).lower(),
+            ensure_user_tabs=lambda *args: None,
+            worksheet=lambda *args, **kwargs: sheet,
+        )
+        return store, spreadsheet
+
+    def test_routine_progress_updates_only_matching_username_split_row(self):
+        method, _ = self.routine_progress_store_method()
+        store, spreadsheet = self.routine_progress_store([
+            ["alice", "2", "ver.1", "12", "0", "", "old-alice", "cycle-a", "[]"],
+            ["bob", "2", "ver.1", "12", "0", "", "old-bob", "cycle-b", "[]"],
+        ])
+        progress = {"2": {"version": "ver.2", "updatedAt": "old-alice"}}
+        method(store, progress, "Alice", splits=["2"])
+
+        self.assertEqual(len(spreadsheet.calls), 1)
+        requests = spreadsheet.calls[0]["requests"]
+        self.assertEqual(len(requests), 1)
+        update = requests[0]["updateCells"]
+        self.assertEqual(update["range"]["startRowIndex"], 1)
+        self.assertEqual(update["range"]["endRowIndex"], 2)
+        self.assertEqual(update["rows"][0]["values"][0]["userEnteredValue"]["stringValue"], "alice")
+        self.assertEqual(progress["2"]["updatedAt"],
+                         "2026-12-02T12:00:00.000001+09:00#revision")
+
+    def test_routine_progress_update_and_append_share_one_atomic_batch(self):
+        method, _ = self.routine_progress_store_method()
+        store, spreadsheet = self.routine_progress_store([
+            ["alice", "2", "ver.1", "12", "0", "", "old-alice", "cycle-a", "[]"],
+            ["bob", "2", "ver.1", "12", "0", "", "old-bob", "cycle-b", "[]"],
+        ])
+        progress = {
+            "2": {"version": "ver.2", "updatedAt": "old-alice"},
+            "3": {"blockLength": 10},
+        }
+        method(store, progress, "alice", splits=["2", "3"])
+
+        self.assertEqual(len(spreadsheet.calls), 1)
+        requests = spreadsheet.calls[0]["requests"]
+        self.assertEqual([next(iter(request)) for request in requests], ["updateCells", "appendCells"])
+        appended = requests[1]["appendCells"]["rows"]
+        self.assertEqual(len(appended), 1)
+        self.assertEqual(appended[0]["values"][1]["userEnteredValue"]["stringValue"], "3")
+
+    def test_routine_progress_rejects_stale_same_split_save(self):
+        method, conflict = self.routine_progress_store_method()
+        store, spreadsheet = self.routine_progress_store([
+            ["alice", "2", "ver.2", "12", "0", "", "newer", "cycle-a", "[]"],
+        ])
+        with self.assertRaises(conflict):
+            method(store, {"2": {"version": "ver.1", "updatedAt": "older"}},
+                   "alice", splits=["2"])
+        self.assertEqual(spreadsheet.calls, [])
+
+    def test_routine_progress_first_write_makes_same_snapshot_stale(self):
+        method, conflict = self.routine_progress_store_method(["revision-1", "revision-2"])
+        store, spreadsheet = self.routine_progress_store([
+            ["alice", "2", "ver.1", "12", "0", "", "original", "cycle-a", "[]"],
+        ])
+        first = {"2": {"version": "ver.2", "updatedAt": "original"}}
+        stale = {"2": {"version": "ver.1", "updatedAt": "original"}}
+        method(store, first, "alice", splits=["2"])
+        with self.assertRaises(conflict):
+            method(store, stale, "alice", splits=["2"])
+        self.assertEqual(len(spreadsheet.calls), 1)
+
+    def test_routine_progress_revision_is_unique_under_same_clock(self):
+        node = next(n for n in SOURCE.body if isinstance(n, ast.FunctionDef)
+                    and n.name == "routine_progress_revision")
+        tokens = iter(["aaaaaaaa", "bbbbbbbb"])
+        ns = {
+            "now_dt": lambda: datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc),
+            "secrets": types.SimpleNamespace(token_hex=lambda size: next(tokens)),
+        }
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "progress-revision", "exec"), ns)
+        first = ns["routine_progress_revision"]()
+        second = ns["routine_progress_revision"]()
+        self.assertNotEqual(first, second)
+        self.assertTrue(first.startswith("2026-12-02T12:00:00.000000+00:00#"))
 
     def test_weekly_statistics_exclude_previous_cycle_and_other_splits(self):
         ns=runpy.run_path(str(ROOT / "tests/test_progression.py"))["NS"]
