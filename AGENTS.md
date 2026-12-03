@@ -401,6 +401,17 @@ Expected RPE values:
 Must match the source routine. Multiple RPE values are allowed.
 ```
 
+## Integrated Bug Fixes and Token-Efficient Validation
+
+- Do not patch only the reported symptom. First identify the violated invariant, then check every implementation path for it, including backend/frontend, legacy/current records, version/cycle branches, and shared-table user isolation. Fix the shared source of truth where practical and add regression tests for the invariant and the interacting paths.
+- Keep unrelated behavior unchanged, but do not leave a known duplicate path inconsistent merely to minimize the diff.
+- Conserve tokens by starting with `rg`, focused line ranges, and the current diff. Do not repeatedly read whole large files or print full successful test logs.
+- Default validation for every user-requested bug fix is the silent verification gate: run only the relevant tests while editing, then run the complete Python suite and every JavaScript test exactly once before commit or deployment. Capture normal output instead of returning it to the model.
+- A successful gate prints only one summary line with the Python test count, JavaScript file count, and duration. A failed gate prints only the failing test identity and at most the last 20 relevant log lines; widen inspection only if those lines are insufficient.
+- This output suppression must never reduce test coverage. Documentation-only edits do not need the test gate.
+- Avoid duplicate audits and parallel agents unless the work can be split into clearly independent areas. Reuse findings already established in the current task.
+- For deployment verification, check the deployment status and `/healthz` commit once after it becomes live; do not repeatedly capture Render pages or attach screenshots.
+
 ## Deployment Checklist
 
 - 사용자 보고 선호 (2026-10-28): 배포 완료 시 Render 대시보드 이미지나 스크린샷을 응답에 첨부하지 않는다. 검증은 그대로 수행하고, 사용자에게는 완료 여부를 짧은 텍스트로만 알린다.
