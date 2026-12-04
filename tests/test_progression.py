@@ -14,7 +14,7 @@ FUNCTIONS = {"progression_session_succeeded", "uniform_performed_session", "as_f
              "get_increment", "is_assisted_machine_exercise", "weight_meets_target",
              "progression_target_weight", "latest_exercise_logs", "log_checked",
              "set_succeeded", "log_performed", "next_progression_sets", "apply_progression", "normalize_logs", "duplicate_exercise_sets", "workout_sessions_from_logs", "routine_exercise_lookup", "workout_exercise_lookup",
-             "day_number", "routine_log_order", "split_logs_since_baseline", "normalize_split_key", "evaluate_and_update", "format_weight",
+             "day_number", "routine_log_order", "split_logs_since_baseline", "routine_position_for_split", "normalize_split_key", "evaluate_and_update", "format_weight",
              "default_routine_progress_entry", "normalize_version_cycles", "legacy_cycle_id",
              "normalize_routine_progress_entry", "annotate_two_day_log_cycles", "progression_logs_for_entry"}
 DEFS = json.loads((ROOT / "data/exercise_definitions.json").read_text(encoding="utf-8-sig"))
@@ -89,6 +89,16 @@ class ProgressionTests(unittest.TestCase):
             log.update(exercise=self.ex["name"], weight=weight, targetWeight=26,
                        reps=reps, targetReps=10, status="FAIL")
         self.logs.reverse()  # Set number, not input order, identifies the last set.
+        self.assertEqual([(s["weight"], s["reps"]) for s in self.targets()], [(25, 10)] * 3)
+
+    def test_walking_lunge_choice_failure_still_retries_last_actual_weight(self):
+        self.ex.update(name="덤벨 워킹 런지")
+        choice = {"mode": "off", "weight": 26, "reps": 10, "originalWeight": 26,
+                  "originalReps": 10, "requiredSets": 3, "rpeTarget": 8}
+        for log in self.logs:
+            log.update(exercise=self.ex["name"], weight=25, targetWeight=26,
+                       reps=10, targetReps=10, status="FAIL", completed=True,
+                       progressionChoice=copy.deepcopy(choice))
         self.assertEqual([(s["weight"], s["reps"]) for s in self.targets()], [(25, 10)] * 3)
 
     def test_walking_lunge_success_and_invalid_last_weight(self):
@@ -397,6 +407,30 @@ class ProgressionTests(unittest.TestCase):
         self.assertEqual(len(inferred), 3)
         self.assertTrue(all(log["cycleId"] == "v1-a" and log["routineVersion"] == "ver.1"
                             for log in inferred))
+
+    def test_two_day_schedule_counts_only_active_cycle_sessions(self):
+        def session(submission_id, cycle_id, version, date, day):
+            return [{"date": date, "split": 2, "week": 1, "day": day,
+                     "exercise": "플랫 바벨 벤치프레스", "setNo": set_no,
+                     "submissionId": submission_id, "cycleId": cycle_id,
+                     "routineVersion": version} for set_no in range(1, 4)]
+
+        logs = (session("v1-first", "v1-a", "ver.1", "2026-11-01", "Day 1")
+                + session("v2-first", "v2-a", "ver.2", "2026-11-08", "Day 1")
+                + session("v1-late", "v1-a", "ver.1", "2026-11-09", "Day 2"))
+        cycles = [{"id": "v1-a", "version": "ver.1", "startLogCount": 0},
+                  {"id": "v2-a", "version": "ver.2", "startLogCount": 3}]
+        v2 = {"version": "ver.2", "baselineLogCount": 3, "activeCycleId": "v2-a",
+              "versionCycles": cycles}
+        v1 = {"version": "ver.1", "baselineLogCount": 3, "activeCycleId": "v1-a",
+              "versionCycles": cycles}
+
+        current = NS["routine_position_for_split"]({"logs": logs}, 2, v2, 4)
+        restored = NS["routine_position_for_split"]({"logs": logs}, 2, v1, 4)
+        self.assertEqual((current["completedSessions"], current["programDay"],
+                          current["nextRecommendedDay"]), (1, 2, "Day 2"))
+        self.assertEqual((restored["completedSessions"], restored["programDay"],
+                          restored["nextRecommendedDay"]), (2, 3, "Day 3"))
 
     def test_missing_progression_choice_metadata_freezes_target(self):
         logs = copy.deepcopy(self.logs)

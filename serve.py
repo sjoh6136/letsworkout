@@ -571,22 +571,50 @@ class GoogleSheetsStore:
         actor = self.sheet_actor(actor)
         existing_rows = worksheet.get(data_range) or []
         width = len(header)
-        kept_rows = []
-        for row in existing_rows:
+        actor_rows = []
+        for sheet_row, row in enumerate(existing_rows, start=2):
             normalized = (row + [""] * width)[:width]
-            if not any(str(value).strip() for value in normalized):
-                continue
             if normalize_username(normalized[actor_index]) == actor:
-                continue
-            kept_rows.append(normalized)
+                actor_rows.append(sheet_row)
 
-        output = [header] + rows
-        if kept_rows:
-            output.extend(kept_rows)
+        requests = []
+        for index, row in enumerate(rows):
+            if index < len(actor_rows):
+                sheet_row = actor_rows[index]
+                requests.append({"updateCells": {
+                    "range": {
+                        "sheetId": worksheet.id,
+                        "startRowIndex": sheet_row - 1,
+                        "endRowIndex": sheet_row,
+                        "startColumnIndex": 0,
+                        "endColumnIndex": width,
+                    },
+                    "rows": [row_cells(row)],
+                    "fields": "userEnteredValue",
+                }})
 
-        worksheet.clear()
-        end_column = self.column_name(width)
-        worksheet.update(values=output, range_name=f"A1:{end_column}{len(output)}")
+        for sheet_row in actor_rows[len(rows):]:
+            requests.append({"updateCells": {
+                "range": {
+                    "sheetId": worksheet.id,
+                    "startRowIndex": sheet_row - 1,
+                    "endRowIndex": sheet_row,
+                    "startColumnIndex": 0,
+                    "endColumnIndex": width,
+                },
+                "rows": [{"values": [{} for _ in range(width)]}],
+                "fields": "userEnteredValue",
+            }})
+
+        appended_rows = rows[len(actor_rows):]
+        if appended_rows:
+            requests.append({"appendCells": {
+                "sheetId": worksheet.id,
+                "rows": [row_cells(row) for row in appended_rows],
+                "fields": "userEnteredValue",
+            }})
+        if requests:
+            self.spreadsheet.batch_update({"requests": requests})
 
     def default_one_rms(self):
         return {
@@ -894,14 +922,14 @@ class GoogleSheetsStore:
         rows = logs.get("A2:M") or []
         parsed = []
         for sheet_row, row in enumerate(rows, start=2):
-            log = self.parse_log_row(row, actor)
+            log = self.parse_log_row(row, username, user_id)
             if log and normalize_username(log.get("username")) == actor:
                 log["sheetRow"] = sheet_row
                 log["rowVersion"] = row_version(row)
                 parsed.append(log)
         return parsed
 
-    def parse_log_row(self, row, username=""):
+    def parse_log_row(self, row, username="", user_id=""):
         row = [str(value).strip() for value in row]
         start = next((idx for idx, value in enumerate(row) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)), None)
         if start is None:
@@ -927,7 +955,18 @@ class GoogleSheetsStore:
             actor = row[start + 13]
             base = start + 1
             submission_id = row[start + 12]
-        actor_username = normalize_username("" if actor.startswith("user_") else actor) or normalize_username(username)
+        username = normalize_username(username)
+        user_id = str(user_id or "").strip()
+        if actor.startswith("user_"):
+            if not user_id or actor != user_id:
+                return None
+            actor_username = username
+            actor_user_id = actor
+        else:
+            actor_username = normalize_username(actor)
+            actor_user_id = ""
+            if not actor_username or actor_username != username:
+                return None
         return {
             "date": row[start],
             "split": sheet_int(row[base]),
@@ -943,7 +982,7 @@ class GoogleSheetsStore:
             "targetReps": sheet_int(row[base + 10], sheet_int(row[base + 6])),
             "submissionId": submission_id,
             "username": actor_username,
-            "userId": actor if actor.startswith("user_") else "",
+            "userId": actor_user_id,
         }
 
     def append_logs(self, logs, username="", user_id=""):
@@ -1020,6 +1059,16 @@ class GoogleSheetsStore:
             if not row[0] or not row[4] or not row[5]:
                 continue
             row_actor = row[14]
+            if row_actor.startswith("user_"):
+                if not user_id or row_actor != str(user_id).strip():
+                    continue
+                row_username = actor
+                row_user_id = row_actor
+            else:
+                row_username = normalize_username(row_actor)
+                row_user_id = ""
+                if not row_username or row_username != actor:
+                    continue
             item = {
                 "date": row[0],
                 "split": sheet_int(row[1]),
@@ -1035,11 +1084,10 @@ class GoogleSheetsStore:
                 "summary": row[11],
                 "submissionId": row[12],
                 "createdAt": row[13],
-                "username": normalize_username("" if row_actor.startswith("user_") else row_actor) or normalize_username(username),
-                "userId": row_actor if row_actor.startswith("user_") else "",
+                "username": row_username,
+                "userId": row_user_id,
             }
-            if normalize_username(item.get("username")) == self.sheet_actor(username, user_id):
-                parsed.append(item)
+            parsed.append(item)
         return parsed
 
     def append_replacements(self, replacements, username="", user_id=""):
@@ -2022,16 +2070,28 @@ def save_routine_progress(progress, username="", user_id="", splits=None):
             all_settings = {}
         key = routine_progress_key(username, user_id)
         incoming_progress = normalize_routine_progress(progress)
+        local_progress = all_settings.get(key, {})
+        if not isinstance(local_progress, dict):
+            local_progress = {}
         store = sheets_store()
         if username and not store.connected:
             raise RoutineProgressSaveError("Google Sheets 연결이 끊겨 진행 위치를 저장하지 못했습니다.")
         if username:
             try:
-                latest_progress = normalize_routine_progress(store.load_routine_progress(username, user_id))
+                sheet_progress = store.load_routine_progress(username, user_id)
+                merged_progress = copy.deepcopy(local_progress)
+                if isinstance(sheet_progress, dict):
+                    merged_progress.update(sheet_progress)
+                latest_progress = normalize_routine_progress(merged_progress)
                 selected_splits = [normalize_split_key(split) for split in
                                    (ROUTINE_SPLITS if splits is None else splits)]
                 for split in selected_splits:
                     latest_progress[split] = incoming_progress[split]
+                    if not isinstance(sheet_progress, dict) or split not in sheet_progress:
+                        # A local-only migration revision is not authoritative. If a row
+                        # appears before the store re-reads, its non-empty revision still
+                        # conflicts with this cleared expectation.
+                        latest_progress[split]["updatedAt"] = ""
                 all_settings[key] = latest_progress
                 store.save_routine_progress(all_settings[key], username, user_id, splits=selected_splits)
             except RoutineProgressConflictError:
@@ -2041,7 +2101,12 @@ def save_routine_progress(progress, username="", user_id="", splits=None):
                 raise RoutineProgressSaveError("진행 위치를 Google Sheets에 저장하지 못했습니다.") from exc
         else:
             all_settings[key] = incoming_progress
-        save_json(ROUTINE_PROGRESS_FILE, all_settings)
+        try:
+            save_json(ROUTINE_PROGRESS_FILE, all_settings)
+        except Exception as exc:
+            if not username:
+                raise
+            print(f"[warn] routine progress saved to Google Sheets but local mirror failed: {exc}")
         return all_settings[key]
 
 
@@ -2148,7 +2213,20 @@ def workout_sessions_from_logs(logs):
 
 def routine_position_for_split(state, split, entry, routine_day_count):
     routine_day_count = max(1, as_int(routine_day_count, 1))
-    tracked_logs, baseline = split_logs_since_baseline(state, split, entry.get("baselineLogCount"))
+    split = as_int(split, 0)
+    if split == 2:
+        entry = normalize_routine_progress_entry(entry, 2)
+        annotate_two_day_log_cycles(state.get("logs", []), entry)
+        active_cycle_id = str(entry.get("activeCycleId") or "")
+        active_cycle = next((cycle for cycle in entry.get("versionCycles", [])
+                             if str(cycle.get("id") or "") == active_cycle_id), None)
+        cycle_baseline = as_int((active_cycle or {}).get("startLogCount"),
+                                entry.get("baselineLogCount"))
+        tracked_logs, baseline = split_logs_since_baseline(state, split, cycle_baseline)
+        tracked_logs = [log for log in tracked_logs
+                        if str(log.get("cycleId") or "") == active_cycle_id]
+    else:
+        tracked_logs, baseline = split_logs_since_baseline(state, split, entry.get("baselineLogCount"))
     sessions = workout_sessions_from_logs(tracked_logs)
     next_session = len(sessions) + 1
     active_week = ((next_session - 1) // routine_day_count) + 1
@@ -2387,12 +2465,17 @@ def next_progression_sets(ex, previous, gym):
     if choice:
         weight = choice["weight"]
         reps = clamp_target_reps(choice["reps"], min_reps, max_reps)
-        if choice_succeeded(choice, previous, weight_meets_target):
+        succeeded = choice_succeeded(choice, previous, weight_meets_target)
+        if succeeded:
             if reps < max_reps:
                 reps += 1
             else:
                 weight = progression_target_weight(ex.get("name"), weight, gym)
                 reps = min_reps
+        elif ex.get("name") == "덤벨 워킹 런지" and base_logs:
+            last_actual_weight = as_float(base_logs[-1].get("weight"))
+            if math.isfinite(last_actual_weight) and last_actual_weight > 0:
+                weight = last_actual_weight
         return [dict(setNo=i, weight=weight, reps=reps,
                      targetWeight=weight, targetReps=reps, rpe=as_float(ex.get("rpeTarget"), 8))
                 for i in range(1, required_count + 1)]
@@ -3173,7 +3256,7 @@ def edit_workout_log(row_number):
     body = request.get_json(silent=True) or {}
     def target_rpe_for(row):
         choices = load_choices(store, normalize_username(username))
-        mapped = store.parse_log_row(row, username)
+        mapped = store.parse_log_row(row, username, user_id)
         if mapped:
             mapped["sheetRow"] = row_number
             attach_choices([mapped], choices, normalize_username(username))

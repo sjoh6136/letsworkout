@@ -47,6 +47,13 @@ logs[2].reps=6;
 assert.equal(ctx.nextChoiceTarget(ex,logs).reps,11);
 logs[2].reps=11; logs[2].rpe=9;
 assert.equal(ctx.nextChoiceTarget(ex,logs).reps,11);
+const lungeEx={name:'덤벨 워킹 런지',sets:3,repsRange:'10-12',rpeTarget:8};
+const lungeChoice={mode:'off',weight:26,reps:10,originalWeight:26,originalReps:10,
+    requiredSets:3,rpeTarget:8};
+const lungeLogs=[27.5,25,25].map((weight,index)=>({setNo:index+1,weight,reps:10,rpe:8,
+    completed:true,progressionChoice:lungeChoice}));
+assert.equal(ctx.nextChoiceTarget(lungeEx,lungeLogs).weight,25);
+assert.equal(ctx.nextChoiceTarget({...lungeEx,name:'덤벨 컬'},lungeLogs).weight,26);
 ex={...ex,progressionSelection:undefined,targetWeight:30,targetReps:10};
 edit('weight',40,40,10);edit('reps',8,40,8);
 assert.equal(ex.progressionSelection.mode,'on');

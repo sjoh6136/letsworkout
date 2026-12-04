@@ -3488,6 +3488,11 @@
         let routineProgress = {};
         let routineProgressLoaded = false;
         let pendingRoutineRestartSplit = null;
+        let routineProgressRequestCounter = 0;
+        const routineProgressMutationBarrier = {};
+        const routineProgressAppliedRequest = {};
+        const routineStatusAppliedRequest = {};
+        let isChangingTwoDayVersion = false;
         let twoDayProgram = { version: "ver.1", nextVersion: "ver.2", week: 1, blockLength: 12,
             baselineLogCount: 0, updatedAt: "", activeCycleId: "", versionCycles: [], phase: "training" };
         let completedLogs = [];
@@ -5011,17 +5016,104 @@
                 : {id: "", version: previousVersion, startLogCount: 0};
         }
 
-        function applyRoutineProgressPayload(data = {}) {
-            if (data.routineProgress) {
-                routineProgress = { ...routineProgress, ...data.routineProgress };
-                routineProgressLoaded = true;
+        function routineProgressRevision(split) {
+            const splitKey = String(parseInt(split, 10) || 5);
+            return String(routineProgress[splitKey]?.updatedAt
+                || (splitKey === "2" ? twoDayProgram.updatedAt : "") || "");
+        }
+
+        function beginRoutineProgressRequest(mutatedSplits = []) {
+            const context = {id: ++routineProgressRequestCounter, revisions: {}, mutatedSplits: []};
+            [2, 3, 4, 5].forEach(split => {
+                context.revisions[String(split)] = routineProgressRevision(split);
+            });
+            context.mutatedSplits = [...new Set(mutatedSplits.map(split => String(parseInt(split, 10) || 5)))];
+            context.mutatedSplits.forEach(splitKey => {
+                routineProgressMutationBarrier[splitKey] = context.id;
+            });
+            return context;
+        }
+
+        function finishRoutineProgressMutation(context) {
+            (context?.mutatedSplits || []).forEach(splitKey => {
+                if (routineProgressMutationBarrier[splitKey] === context.id) {
+                    delete routineProgressMutationBarrier[splitKey];
+                }
+            });
+        }
+
+        function canApplyRoutineProgressEntry(split, incoming, context, appliedRequests = routineProgressAppliedRequest) {
+            if (!context) return true;
+            const splitKey = String(parseInt(split, 10) || 5);
+            if (context.id < (appliedRequests[splitKey] || 0)) return false;
+            const mutationId = routineProgressMutationBarrier[splitKey];
+            if (mutationId && mutationId !== context.id) return false;
+            if (mutationId === context.id) return true;
+            const currentRevision = routineProgressRevision(splitKey);
+            const startingRevision = String(context.revisions?.[splitKey] || "");
+            const incomingRevision = String(incoming?.updatedAt || "");
+            return currentRevision === startingRevision
+                || (!!incomingRevision && incomingRevision === currentRevision);
+        }
+
+        function markRoutineProgressRequestApplied(split, context, appliedRequests = routineProgressAppliedRequest) {
+            if (!context) return;
+            const splitKey = String(parseInt(split, 10) || 5);
+            appliedRequests[splitKey] = Math.max(appliedRequests[splitKey] || 0, context.id);
+        }
+
+        function routineProgressEntryFromPayload(data, splitKey) {
+            return data.progress?.[splitKey] || data.routineProgress?.[splitKey]
+                || (String(data.active?.split || "") === splitKey ? data.active : null)
+                || (splitKey === "2" ? (data.twoDayProgram || data.status?.twoDayProgram) : null);
+        }
+
+        function mergeRoutineProgressSource(source, context, acceptedSplits) {
+            if (!source || typeof source !== "object" || Array.isArray(source)) return;
+            Object.entries(source).forEach(([rawSplit, incoming]) => {
+                const splitKey = String(parseInt(rawSplit, 10) || 0);
+                if (!["2", "3", "4", "5"].includes(splitKey) || !incoming
+                        || typeof incoming !== "object" || !canApplyRoutineProgressEntry(splitKey, incoming, context)) return;
+                const existing = routineProgress[splitKey] || {};
+                const merged = {...existing, ...incoming};
+                if (context && context.id < (routineStatusAppliedRequest[splitKey] || 0)) {
+                    ["nextRecommendedDay", "routineDayCount", "week", "programDay",
+                        "completedSessions", "lastCompletedDay", "phase"].forEach(key => {
+                        if (Object.prototype.hasOwnProperty.call(existing, key)) merged[key] = existing[key];
+                    });
+                }
+                routineProgress[splitKey] = merged;
+                acceptedSplits.add(splitKey);
+                markRoutineProgressRequestApplied(splitKey, context);
+                if (["nextRecommendedDay", "routineDayCount", "week", "programDay",
+                    "completedSessions", "lastCompletedDay", "phase"].some(key =>
+                    Object.prototype.hasOwnProperty.call(incoming, key))) {
+                    markRoutineProgressRequestApplied(splitKey, context, routineStatusAppliedRequest);
+                }
+            });
+        }
+
+        function applyRoutineProgressPayload(data = {}, options = {}) {
+            const context = options.requestContext || null;
+            const applyProgress = options.applyProgress !== false;
+            const statusSplitKey = String(parseInt(data.active?.split ?? options.statusSplit
+                ?? oneRms.activeSplit, 10) || 5);
+            const statusIncoming = routineProgressEntryFromPayload(data, statusSplitKey);
+            const canApplyStatus = canApplyRoutineProgressEntry(
+                statusSplitKey, statusIncoming, context, routineStatusAppliedRequest);
+            const acceptedSplits = new Set();
+            if (applyProgress) {
+                mergeRoutineProgressSource(data.routineProgress, context, acceptedSplits);
+                mergeRoutineProgressSource(data.progress, context, acceptedSplits);
             }
-            if (data.progress) {
-                routineProgress = { ...routineProgress, ...data.progress };
-                routineProgressLoaded = true;
+            const twoDayIncoming = data.twoDayProgram || data.status?.twoDayProgram;
+            if (applyProgress && twoDayIncoming) {
+                mergeRoutineProgressSource({"2": twoDayIncoming}, context, acceptedSplits);
             }
-            if (data.status?.nextRecommendedDay || data.status?.programDay) {
-                const splitKey = String(parseInt(oneRms.activeSplit, 10) || 5);
+            if (acceptedSplits.size) routineProgressLoaded = true;
+            let statusApplied = false;
+            if (canApplyStatus && (data.status?.nextRecommendedDay || data.status?.programDay)) {
+                const splitKey = statusSplitKey;
                 const existing = routineProgress[splitKey] || {};
                 routineProgress[splitKey] = {
                     ...existing,
@@ -5033,9 +5125,11 @@
                     lastCompletedDay: data.status.lastCompletedDay ?? existing.lastCompletedDay
                 };
                 routineProgressLoaded = routineProgressLoaded || !!data.status.programDay;
+                statusApplied = true;
+                markRoutineProgressRequestApplied(splitKey, context, routineStatusAppliedRequest);
             }
-            if (data.nextRecommendedDay || data.programDay) {
-                const splitKey = String(parseInt(oneRms.activeSplit, 10) || 5);
+            if (canApplyStatus && (data.nextRecommendedDay || data.programDay)) {
+                const splitKey = statusSplitKey;
                 const existing = routineProgress[splitKey] || {};
                 routineProgress[splitKey] = {
                     ...existing,
@@ -5047,14 +5141,13 @@
                     lastCompletedDay: data.lastCompletedDay ?? existing.lastCompletedDay
                 };
                 routineProgressLoaded = routineProgressLoaded || !!data.programDay;
-            }
-            if (data.twoDayProgram || data.status?.twoDayProgram) {
-                routineProgress["2"] = { ...(routineProgress["2"] || {}), ...(data.twoDayProgram || data.status.twoDayProgram) };
-                routineProgressLoaded = true;
+                statusApplied = true;
+                markRoutineProgressRequestApplied(splitKey, context, routineStatusAppliedRequest);
             }
             if (routineProgress["2"]) {
                 twoDayProgram = { ...twoDayProgram, ...routineProgress["2"] };
             }
+            return statusApplied;
         }
 
         function getSplitLogsSinceBaseline(split = oneRms.activeSplit) {
@@ -5199,6 +5292,8 @@
                 const ok = confirm(`기존 운동 기록은 삭제되지 않습니다.\n${splitNum}분할 진행 위치만 W1D1로 다시 시작합니다.\nPrevious와 과부하 기준은 기존 기록을 참고합니다.`);
                 if (!ok) return;
             }
+            const statusSplit = parseInt(oneRms.activeSplit, 10) || 5;
+            const requestContext = beginRoutineProgressRequest([splitNum]);
 
             const button = options.button || document.getElementById("routine-restart-confirm-btn");
             const originalText = button ? button.innerText : "";
@@ -5218,9 +5313,11 @@
                     throw err;
                 }
                 const data = await res.json();
-                applyRoutineProgressPayload(data);
-                if (splitNum === parseInt(oneRms.activeSplit, 10)) {
-                    nextRecommendedDayId = data.progress?.[String(splitNum)]?.nextRecommendedDay || data.active?.nextRecommendedDay || "Day 1";
+                const responseStatusSplit = parseInt(data.active?.split ?? statusSplit, 10) || 5;
+                applyRoutineProgressPayload(data, {requestContext, statusSplit});
+                if (responseStatusSplit === (parseInt(oneRms.activeSplit, 10) || 5)) {
+                    nextRecommendedDayId = data.active?.nextRecommendedDay
+                        || data.progress?.[String(responseStatusSplit)]?.nextRecommendedDay || "Day 1";
                 }
                 updateRecommendationUI();
                 renderTwoDayProgramPanel();
@@ -5230,14 +5327,20 @@
             } catch (err) {
                 console.error("진행 위치 리셋 실패", err);
                 if (err.status === 409) {
-                    await fetchRoutineProgressStatus();
-                    updateRecommendationUI();
-                    renderSplitSelectorGrid();
-                    alert("다른 기기에서 진행 위치가 변경되어 최신 상태를 불러왔습니다. 다시 시도해주세요.");
+                    finishRoutineProgressMutation(requestContext);
+                    const refreshed = await fetchRoutineProgressStatus();
+                    if (refreshed) {
+                        updateRecommendationUI();
+                        renderSplitSelectorGrid();
+                        alert("다른 기기에서 진행 위치가 변경되어 최신 상태를 불러왔습니다. 다시 시도해주세요.");
+                    } else {
+                        alert("다른 기기에서 진행 위치가 변경되었지만 최신 상태를 불러오지 못했습니다. 잠시 후 다시 시도해주세요.");
+                    }
                     return;
                 }
                 alert("진행 위치 리셋에 실패했습니다. 잠시 후 다시 시도해주세요.");
             } finally {
+                finishRoutineProgressMutation(requestContext);
                 if (button) {
                     button.disabled = false;
                     button.innerText = originalText || "W1D1로 다시 시작";
@@ -5268,7 +5371,7 @@
             };
         }
 
-        function applyBootstrapData(data = {}) {
+        function applyBootstrapData(data = {}, requestContext = null) {
             oneRms = data.oneRms || oneRms;
             sheetsConnected = !!data.sheetsConnected;
             routineData = data.routine || routineData || {};
@@ -5284,9 +5387,12 @@
             if (Array.isArray(data.replacements)) {
                 replacementLogs = data.replacements;
             }
-            applyRoutineProgressPayload(data);
+            const statusApplied = applyRoutineProgressPayload(data, {
+                requestContext,
+                statusSplit: data.oneRms?.activeSplit ?? oneRms.activeSplit
+            });
 
-            if (data.status) {
+            if (data.status && statusApplied) {
                 nextRecommendedDayId = data.status.nextRecommendedDay || "Day 1";
             }
             if (Array.isArray(data.gyms)) {
@@ -5301,20 +5407,21 @@
         }
 
         async function fetchBootstrap() {
+            const requestContext = beginRoutineProgressRequest();
             try {
                 const res = await apiFetch("/api/workout/bootstrap");
                 if (!res.ok) {
                     throw new Error(`Bootstrap failed: ${res.status}`);
                 }
                 const data = await res.json();
-                applyBootstrapData(data);
+                applyBootstrapData(data, requestContext);
             } catch (err) {
                 if (err.message === "Unauthorized") {
                     throw err;
                 }
                 console.error("Bootstrap load failed", err);
+                await fetchSettings();
                 await Promise.all([
-                    fetchSettings(),
                     fetchGyms(),
                     fetchExerciseDefinitions(),
                     fetchRoutine(),
@@ -5363,13 +5470,18 @@
         }
 
         async function fetchRoutineProgressStatus() {
+            const statusSplit = parseInt(oneRms.activeSplit, 10) || 5;
+            const requestContext = beginRoutineProgressRequest();
             try {
                 const res = await apiFetch("/api/routine-progress");
+                if (!res.ok) throw new Error(`Routine progress fetch failed: ${res.status}`);
                 const data = await res.json();
-                applyRoutineProgressPayload(data);
+                applyRoutineProgressPayload(data, {requestContext, statusSplit});
                 renderTwoDayProgramPanel();
+                return true;
             } catch (err) {
                 console.error("프로그램 진행 상태 조회 실패", err);
+                return false;
             }
         }
 
@@ -5748,14 +5860,23 @@
 
         // Fetch recommendation status
         async function fetchStatus() {
+            const statusSplit = parseInt(oneRms.activeSplit, 10) || 5;
+            const requestContext = beginRoutineProgressRequest();
             try {
                 const res = await apiFetch("/api/workout/status");
+                if (!res.ok) throw new Error(`Status fetch failed: ${res.status}`);
                 const data = await res.json();
-                nextRecommendedDayId = data.nextRecommendedDay || "Day 1";
-                applyRoutineProgressPayload(data);
+                const statusApplied = applyRoutineProgressPayload(data, {
+                    requestContext, statusSplit, applyProgress: false
+                });
+                if (statusApplied && (parseInt(oneRms.activeSplit, 10) || 5) === statusSplit) {
+                    nextRecommendedDayId = data.nextRecommendedDay || "Day 1";
+                }
                 renderTwoDayProgramPanel();
+                return statusApplied;
             } catch (err) {
                 console.error("추천 정보 조회 실패", err);
+                return false;
             }
         }
 
@@ -5947,12 +6068,25 @@
         }
 
         async function setTwoDayVersion(version, options = {}) {
-            if (!version || (!options.reset && version === getRoutineProgress(2).version)) return;
+            if (isChangingTwoDayVersion || !version
+                    || (!options.reset && version === getRoutineProgress(2).version)) return;
+            isChangingTwoDayVersion = true;
             const hadPreviousProgress = !!routineProgress["2"];
             const previousProgress = hadPreviousProgress ? { ...routineProgress["2"] } : null;
             const previousProgram = { ...twoDayProgram };
             const previousRecommendedDayId = nextRecommendedDayId;
             const requestedCycle = options.reset ? null : latestVersionCycle(previousProgram, version);
+            const statusSplit = parseInt(oneRms.activeSplit, 10) || 5;
+            const requestContext = beginRoutineProgressRequest([2]);
+            const restorePreviousProgram = () => {
+                if (hadPreviousProgress) routineProgress["2"] = previousProgress;
+                else delete routineProgress["2"];
+                twoDayProgram = previousProgram;
+                nextRecommendedDayId = previousRecommendedDayId;
+                renderTwoDayProgramPanel();
+                updateRecommendationUI();
+                renderSplitSelectorGrid();
+            };
 
             applyOptimisticTwoDayVersion(version, options);
             renderTwoDayProgramPanel();
@@ -5972,8 +6106,11 @@
                     throw err;
                 }
                 const data = await res.json();
-                applyRoutineProgressPayload(data);
-                if (data.status?.nextRecommendedDay) {
+                const responseStatusSplit = parseInt(data.active?.split ?? statusSplit, 10) || 5;
+                const statusApplied = applyRoutineProgressPayload(data, {requestContext, statusSplit});
+                finishRoutineProgressMutation(requestContext);
+                if (statusApplied && data.status?.nextRecommendedDay
+                        && (parseInt(oneRms.activeSplit, 10) || 5) === responseStatusSplit) {
                     nextRecommendedDayId = data.status.nextRecommendedDay;
                 }
                 if (data.routine) {
@@ -5989,26 +6126,24 @@
                 renderSplitSelectorGrid();
             } catch (err) {
                 console.error("2분할 버전 변경 실패", err);
+                restorePreviousProgram();
                 if (err.status === 409) {
-                    await fetchRoutineProgressStatus();
-                    await fetchRoutine();
-                    await fetchStatus();
-                    updateRecommendationUI();
-                    renderSplitSelectorGrid();
-                    alert("다른 기기에서 프로그램이 변경되어 최신 상태를 불러왔습니다. 다시 시도해주세요.");
+                    finishRoutineProgressMutation(requestContext);
+                    const refreshed = await fetchRoutineProgressStatus();
+                    if (refreshed) {
+                        await Promise.all([fetchRoutine(), fetchStatus()]);
+                        updateRecommendationUI();
+                        renderSplitSelectorGrid();
+                        alert("다른 기기에서 프로그램이 변경되어 최신 상태를 불러왔습니다. 다시 시도해주세요.");
+                    } else {
+                        alert("다른 기기에서 프로그램이 변경되었지만 최신 상태를 불러오지 못했습니다. 잠시 후 다시 시도해주세요.");
+                    }
                     return;
                 }
-                if (hadPreviousProgress) {
-                    routineProgress["2"] = previousProgress;
-                } else {
-                    delete routineProgress["2"];
-                }
-                twoDayProgram = previousProgram;
-                nextRecommendedDayId = previousRecommendedDayId;
-                renderTwoDayProgramPanel();
-                updateRecommendationUI();
-                renderSplitSelectorGrid();
                 alert("2분할 프로그램 버전 변경에 실패했습니다. 잠시 후 다시 시도해주세요.");
+            } finally {
+                finishRoutineProgressMutation(requestContext);
+                isChangingTwoDayVersion = false;
             }
         }
 
@@ -6661,6 +6796,11 @@
             if (success) {
                 if (reps < hi) reps++;
                 else {weight = getProgressedWeightFrontend(ex.name, weight); reps = lo;}
+            } else if (ex.name === "덤벨 워킹 런지" && baseLogs.length === requiredSets) {
+                const lastPerformedWeight = Number(baseLogs[baseLogs.length - 1]?.weight);
+                if (Number.isFinite(lastPerformedWeight) && lastPerformedWeight > 0) {
+                    weight = lastPerformedWeight;
+                }
             }
             return {weight, reps, success};
         }

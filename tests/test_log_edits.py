@@ -99,7 +99,7 @@ class LogEditTests(unittest.TestCase):
         store=self.store
         store.sheet_actor=lambda username,user_id:username
         store.ensure_user_tabs=lambda *args:None
-        store.parse_log_row=lambda row,actor:{"username":row[1]}
+        store.parse_log_row=lambda row,actor,user_id="":{"username":row[1]}
         store.logs.get=lambda span:[ROW,[*ROW[:1],"bob",*ROW[2:]],ROW]
         logs=scope["load_logs"](store,"alice","")
         self.assertEqual([log["sheetRow"] for log in logs],[2,4])

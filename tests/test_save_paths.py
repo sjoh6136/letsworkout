@@ -1,6 +1,7 @@
 import ast
 import copy
 import json
+import re
 import runpy
 import sys
 import threading
@@ -14,9 +15,16 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ast.parse((ROOT / "serve.py").read_text(encoding="utf-8-sig"))
 store_class = next(n for n in SOURCE.body if isinstance(n, ast.ClassDef) and n.name == "GoogleSheetsStore")
 selected = [n for n in store_class.body if isinstance(n, ast.Assign) or
-            isinstance(n, ast.FunctionDef) and n.name in {"worksheet", "ensure_shared_workout_tabs", "ensure_user_tabs", "sheet_actor"}]
+            isinstance(n, ast.FunctionDef) and n.name in {"worksheet", "ensure_shared_workout_tabs", "ensure_user_tabs", "sheet_actor",
+                                                          "replace_actor_rows", "parse_log_row", "load_replacements"}]
 namespace = {"normalize_username": lambda name: str(name).lower(),
-             "as_int": lambda value, default=0: int(value) if str(value).strip() else default}
+             "as_int": lambda value, default=0: int(value) if str(value).strip() else default,
+             "sheet_int": lambda value, default=0: int(value) if str(value).strip() else default,
+             "sheet_float": lambda value, default=0: float(value) if str(value).strip() else default,
+             "row_cells": lambda values: {"values": [
+                 {"userEnteredValue": {"stringValue": str(value)}} for value in values
+             ]},
+             "re": re}
 exec(compile(ast.fix_missing_locations(ast.Module(body=[ast.ClassDef(name="Store", bases=[], keywords=[], body=selected, decorator_list=[])], type_ignores=[])), "store", "exec"), namespace)
 
 class SavePathsTests(unittest.TestCase):
@@ -72,6 +80,64 @@ class SavePathsTests(unittest.TestCase):
             store.worksheet("Routine_Progress", rows=100, cols=9)
             self.assertEqual(sheet.resize_calls, [{"cols": 9}])
 
+    def test_shared_actor_rows_update_without_clearing_other_users(self):
+        rows = [
+            ["alice", "A1"],
+            ["bob", "B1"],
+            ["alice", "A2"],
+        ]
+        class Sheet:
+            id = 42
+            def get(self, range_name):
+                self.range_name = range_name
+                return copy.deepcopy(rows)
+            def clear(self):
+                raise AssertionError("shared sheet must never be cleared")
+        calls = []
+        store = namespace["Store"]()
+        store.spreadsheet = types.SimpleNamespace(batch_update=lambda body: calls.append(body))
+        store.replace_actor_rows(Sheet(), "A2:B", ["Username", "Value"],
+                                 [["alice", "updated"]], "alice", 0)
+
+        requests = calls[0]["requests"]
+        self.assertEqual([next(iter(request)) for request in requests],
+                         ["updateCells", "updateCells"])
+        self.assertEqual(requests[0]["updateCells"]["range"]["startRowIndex"], 1)
+        self.assertEqual(requests[1]["updateCells"]["range"]["startRowIndex"], 3)
+        self.assertEqual(requests[1]["updateCells"]["rows"][0]["values"], [{}, {}])
+
+    def test_shared_actor_rows_append_missing_rows_in_same_batch(self):
+        class Sheet:
+            id = 43
+            def get(self, range_name):
+                return [["alice", "A1"], ["bob", "B1"]]
+        calls = []
+        store = namespace["Store"]()
+        store.spreadsheet = types.SimpleNamespace(batch_update=lambda body: calls.append(body))
+        store.replace_actor_rows(Sheet(), "A2:B", ["Username", "Value"],
+                                 [["alice", "A1-new"], ["alice", "A2-new"]], "alice", 0)
+        self.assertEqual([next(iter(request)) for request in calls[0]["requests"]],
+                         ["updateCells", "appendCells"])
+
+    def test_legacy_user_id_rows_require_exact_authenticated_user(self):
+        store = namespace["Store"]()
+        legacy_log = ["2026-10-01", "2", "1", "Day 1", "덤벨 컬", "1",
+                      "10", "8", "8", "SUCCESS", "10", "8", "submission", "user_alice"]
+        self.assertEqual(store.parse_log_row(legacy_log, "alice", "user_alice")["username"], "alice")
+        self.assertIsNone(store.parse_log_row(legacy_log, "bob", "user_bob"))
+        self.assertIsNone(store.parse_log_row([*legacy_log[:-1], ""], "bob", "user_bob"))
+
+        replacement_rows = [
+            ["2026-10-01", "2", "1", "Day 1", "A", "B", "3", "10", "8", "12", "100", "", "s1", "", "user_alice"],
+            ["2026-10-01", "2", "1", "Day 1", "C", "D", "3", "10", "8", "12", "100", "", "s2", "", "user_bob"],
+            ["2026-10-01", "2", "1", "Day 1", "E", "F", "3", "10", "8", "12", "100", "", "s3", "", "alice"],
+            ["2026-10-01", "2", "1", "Day 1", "G", "H", "3", "10", "8", "12", "100", "", "s4", "", ""],
+        ]
+        store.ensure_user_tabs = lambda *args: None
+        store.worksheet = lambda *args, **kwargs: types.SimpleNamespace(get=lambda *args: replacement_rows)
+        loaded = store.load_replacements("alice", "user_alice")
+        self.assertEqual([item["submissionId"] for item in loaded], ["s1", "s3"])
+
     def test_routine_progress_requires_authoritative_sheet_write(self):
         error_node = next(n for n in SOURCE.body if isinstance(n, ast.ClassDef)
                           and n.name == "RoutineProgressSaveError")
@@ -88,6 +154,7 @@ class SavePathsTests(unittest.TestCase):
                 raise OSError("sheet write failed")
         ns = {
             "_ROUTINE_PROGRESS_LOCK": threading.RLock(),
+            "copy": copy,
             "normalize_username": lambda value: str(value).lower(),
             "load_json": lambda *args: {"alice": {"2": {"version": "ver.1"}}},
             "normalize_routine_progress": lambda value: copy.deepcopy(value),
@@ -106,6 +173,52 @@ class SavePathsTests(unittest.TestCase):
         with self.assertRaises(ns["RoutineProgressSaveError"]):
             ns["save_routine_progress"]({"2": {"version": "ver.2"}}, "alice", splits=["2"])
         self.assertEqual(local_writes, [])
+
+    def test_routine_progress_preserves_local_other_splits_and_mirror_is_best_effort(self):
+        error_node = next(n for n in SOURCE.body if isinstance(n, ast.ClassDef)
+                          and n.name == "RoutineProgressSaveError")
+        conflict_node = next(n for n in SOURCE.body if isinstance(n, ast.ClassDef)
+                             and n.name == "RoutineProgressConflictError")
+        save_node = next(n for n in SOURCE.body if isinstance(n, ast.FunctionDef)
+                         and n.name == "save_routine_progress")
+        captured = []
+        class Store:
+            connected = True
+            def load_routine_progress(self, *args, **kwargs):
+                return {"2": {"version": "ver.1", "updatedAt": "sheet-revision"}}
+            def save_routine_progress(self, progress, *args, **kwargs):
+                captured.append(copy.deepcopy(progress))
+
+        def normalize(progress):
+            source = copy.deepcopy(progress or {})
+            return {split: {"version": "", **source.get(split, {})}
+                    for split in ("2", "3", "4", "5")}
+
+        ns = {
+            "_ROUTINE_PROGRESS_LOCK": threading.RLock(), "copy": copy,
+            "normalize_username": lambda value: str(value).lower(),
+            "load_json": lambda *args: {"alice": {"3": {"version": "local-three", "blockLength": 9,
+                                                           "updatedAt": "local-revision"}}},
+            "normalize_routine_progress": normalize,
+            "normalize_split_key": lambda value: str(value),
+            "ROUTINE_SPLITS": ("2", "3", "4", "5"),
+            "routine_progress_key": lambda *args: "alice",
+            "sheets_store": lambda: Store(),
+            "save_json": lambda *args: (_ for _ in ()).throw(OSError("local mirror unavailable")),
+            "ROUTINE_PROGRESS_FILE": "routine-progress.json",
+            "print": lambda *args, **kwargs: None,
+        }
+        exec(compile(ast.Module(body=[error_node, conflict_node, save_node], type_ignores=[]),
+                     "progress-save", "exec"), ns)
+        result = ns["save_routine_progress"](
+            {"2": {"version": "ver.2", "updatedAt": "sheet-revision"}},
+            "alice", splits=["2"])
+        local_three = {"version": "local-three", "blockLength": 9, "updatedAt": "local-revision"}
+        self.assertEqual(result["3"], local_three)
+        self.assertEqual(captured[0]["3"], local_three)
+
+        ns["save_routine_progress"]({"3": local_three}, "alice", splits=["3"])
+        self.assertEqual(captured[1]["3"]["updatedAt"], "")
 
     def test_routine_progress_api_requires_client_revision(self):
         source_text = (ROOT / "serve.py").read_text(encoding="utf-8-sig")
