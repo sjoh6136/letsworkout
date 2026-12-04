@@ -6680,6 +6680,7 @@
 
         function handleSetValueInput(exIdx, setNo, field, input) {
             recordProgressionEdit(exIdx, field, input, document.getElementById(`row-${exIdx}-${setNo}`), setNo);
+            propagateSetValueToFutureUncheckedRows(exIdx, setNo, field, input.value);
             scheduleActiveWorkoutDraftSave();
         }
 
@@ -6967,24 +6968,24 @@
             return wrap;
         }
 
-        function handleSetValueChange(exIdx, setNo, field, input) {
+        function propagateSetValueToFutureUncheckedRows(exIdx, setNo, field, value) {
             const selector = field === "weight" ? ".weight-input" : ".reps-input";
-            const value = input.value;
-            const currentSplitStr = String(oneRms.activeSplit);
-            const activeRoutine = routineData[currentSplitStr];
-            const dayObj = activeWorkoutDay || activeRoutine?.find(d => d.id === currentDayId);
-            const ex = dayObj?.exercises?.[exIdx];
-            const setCount = parseInt(ex?.sets) || 0;
-            recordProgressionEdit(exIdx, field, input, document.getElementById(`row-${exIdx}-${setNo}`), setNo);
-
-            for (let nextSetNo = setNo + 1; nextSetNo <= setCount; nextSetNo++) {
+            const sourceSetNo = parseInt(setNo, 10);
+            if (!Number.isFinite(sourceSetNo)) return;
+            for (let nextSetNo = sourceSetNo + 1; ; nextSetNo++) {
                 const nextRow = document.getElementById(`row-${exIdx}-${nextSetNo}`);
-                if (!nextRow || nextRow.classList.contains("checked")) continue;
+                if (!nextRow) break;
+                if (nextRow.classList.contains("checked")) continue;
                 const nextInput = nextRow.querySelector(selector);
                 if (nextInput) {
                     nextInput.value = value;
                 }
             }
+        }
+
+        function handleSetValueChange(exIdx, setNo, field, input) {
+            recordProgressionEdit(exIdx, field, input, document.getElementById(`row-${exIdx}-${setNo}`), setNo);
+            propagateSetValueToFutureUncheckedRows(exIdx, setNo, field, input.value);
 
             calculateVolume();
         }

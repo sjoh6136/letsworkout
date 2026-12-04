@@ -5,8 +5,9 @@ const assert = require('assert');
 const html = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/index.html'), 'utf8');
 const makeRow = (weight, reps, checked) => {
     const inputs = {'.weight-input': {value: weight}, '.reps-input': {value: reps}};
-    return {inputs, classList: {contains: name => name === 'checked' && checked},
+    const row = {inputs, checked, classList: {contains: name => name === 'checked' && row.checked},
         querySelector: selector => inputs[selector]};
+    return row;
 };
 const rows = [makeRow('30', '10', true), makeRow('30', '5', true),
     makeRow('30', '5', true), makeRow('30', '8', false)];
@@ -21,13 +22,14 @@ const container = {
         children.splice(index, 0, card);
     }
 };
-let volumeUpdates = 0, closed = 0, alerts = 0;
+let volumeUpdates = 0, closed = 0, alerts = 0, draftSaves = 0;
 const ctx = {recordProgressionEdit: () => {},
     oneRms: {activeSplit: 2}, routineData: {}, currentDayId: 2,
     activeWorkoutMode: 'free', activeWorkoutDay: {exercises: [{name: 'old', sets: 4}]},
     document: {
         getElementById: id => id === 'workout-container' ? container : rows[Number(id.split('-')[2]) - 1]
     },
+    scheduleActiveWorkoutDraftSave: () => draftSaves++,
     calculateVolume: () => volumeUpdates++,
     normalizeFreeWorkoutExercise: name => ({name, sets: 3}),
     createExerciseCard: (ex, index) => ({name: ex.name, index}),
@@ -37,7 +39,8 @@ const ctx = {recordProgressionEdit: () => {},
 };
 ctx.exerciseAlreadyInSession = name => ctx.activeWorkoutDay.exercises.some(ex => ex.name === name);
 vm.createContext(ctx);
-for (const name of ['handleSetValueChange', 'addFreeExerciseByName']) {
+for (const name of ['propagateSetValueToFutureUncheckedRows', 'handleSetValueInput',
+    'handleSetValueChange', 'addFreeExerciseByName']) {
     const start = html.indexOf(`        function ${name}(`);
     assert(start >= 0);
     vm.runInContext(html.slice(start, html.indexOf('\n        }', start) + 10), ctx);
@@ -48,6 +51,14 @@ assert.deepEqual(rows.map(row => row.inputs['.reps-input'].value), ['10', '5', '
 ctx.handleSetValueChange(0, 1, 'weight', {value: '25'});
 assert.deepEqual(rows.map(row => row.inputs['.weight-input'].value), ['30', '30', '30', '25']);
 assert.equal(volumeUpdates, 2);
+// Mobile input must immediately fill only later unfinished sets, before blur/change.
+rows.forEach((row, index) => {
+    row.inputs['.weight-input'].value = index === 2 ? '140' : '130';
+    row.checked = index < 2;
+});
+ctx.handleSetValueInput(0, 3, 'weight', rows[2].inputs['.weight-input']);
+assert.deepEqual(rows.map(row => row.inputs['.weight-input'].value), ['130', '130', '140', '140']);
+assert.equal(draftSaves, 1);
 // Adding multiple exercises preserves the actual existing nodes, including all entered state.
 const before = JSON.stringify(oldCard);
 ctx.addFreeExerciseByName('new');

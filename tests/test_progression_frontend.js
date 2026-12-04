@@ -7,7 +7,8 @@ const names = ['normalizedVersionCycles', 'cycleForSplitLog', 'baseProgressionLo
     'isBarbellExerciseName', 'getExerciseIncrementFrontend', 'isAssistedMachineExercise',
     'exerciseWeightMeetsTargetFrontend', 'getProgressedWeightFrontend', 'setSucceededFrontend',
     'logSucceededFrontend', 'parseRepsRangeFrontend', 'clampTargetRepsFrontend',
-    'roundToStep', 'resolveEquipmentWeightFrontend', 'buildReplacementExercise', 'createSetRow', 'handleSetValueChange', 'applyDraftRows'];
+    'roundToStep', 'resolveEquipmentWeightFrontend', 'buildReplacementExercise', 'createSetRow',
+    'propagateSetValueToFutureUncheckedRows', 'handleSetValueChange', 'applyDraftRows'];
 const functions = names.map(name => {
     const start = html.indexOf(`        function ${name}(`);
     assert(start >= 0, name);

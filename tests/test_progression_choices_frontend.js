@@ -13,7 +13,7 @@ const ctx = {console, activeWorkoutMode:'routine', getActiveWorkoutDayObj:()=>({
     getProgressedWeightFrontend:(n,w)=>n==='머신 풀업'?Math.max(0,w-5):w+2.5};
 vm.createContext(ctx);
 for(const name of ['originalProgressionBasis','paintProgressionChoice','progressionSetNumber',
-    'isBaseProgressionSet','recordProgressionEdit','handleSetValueInput',
+    'isBaseProgressionSet','recordProgressionEdit','propagateSetValueToFutureUncheckedRows','handleSetValueInput',
     'reconcileUnlockedProgressionChoice','syncProgressionChoicesFromDom','toggleProgressionChoice',
     'editProgressionBasis','collectProgressionChoices','baseProgressionLogs','nextChoiceTarget']){
     const start=html.indexOf(`        function ${name}(`);
@@ -102,7 +102,7 @@ ctx.activeWorkoutMode='routine';
 ex={name:'덤벨 컬',sets:3,repsRange:'8-12',rpeTarget:8,targetWeight:110,targetReps:10,
     progressionSelection:{originalWeight:110,originalReps:10,weight:100,reps:10,mode:'on',locked:true}};
 const inputRow={querySelector:s=>({value:String(s==='.weight-input'?90:10)})};
-ctx.document.getElementById=id=>id==='row-0-1'?inputRow:element;
+ctx.document.getElementById=id=>id==='row-0-1'?inputRow:id.startsWith('row-')?null:element;
 ctx.handleSetValueInput(0,1,'weight',{value:'90'});
 assert(html.includes('oninput="handleSetValueInput(${exIdx}, ${setNo}, \'weight\', this)"'));
 assert.equal(ex.progressionSelection.weight,90);
@@ -112,7 +112,7 @@ assert.equal(ex.progressionSelection.mode,'on');
 // Reps must update an unlocked basis before draft persistence, without waiting for blur/change.
 ex={name:'덤벨 컬',sets:3,repsRange:'8-12',rpeTarget:8,targetWeight:30,targetReps:10};
 const repsInputRow={id:'row-0-1',querySelector:s=>({value:String(s==='.weight-input'?30:11)})};
-ctx.document.getElementById=id=>id==='row-0-1'?repsInputRow:element;
+ctx.document.getElementById=id=>id==='row-0-1'?repsInputRow:id.startsWith('row-')?null:element;
 ctx.handleSetValueInput(0,1,'reps',{value:'11'});
 assert(html.includes('oninput="handleSetValueInput(${exIdx}, ${setNo}, \'reps\', this)"'));
 assert.equal(ex.progressionSelection.reps,11);
