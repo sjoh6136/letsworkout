@@ -400,6 +400,64 @@
             grid-column: 2;
         }
 
+        #active-workout-header .workout-view-toggle-icon {
+            width: 16px;
+            height: 16px;
+            flex: 0 0 16px;
+            color: rgba(255, 255, 255, 0.7);
+            fill: none;
+            stroke: currentColor;
+            stroke-width: 2.4;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+            transition: transform 0.2s ease, color 0.2s ease;
+        }
+
+        #active-workout-header .rest-timer-pill[role="button"] {
+            cursor: pointer;
+        }
+
+        #active-workout-header .rest-timer-pill[role="button"]:active {
+            transform: translate(-50%, -50%) scale(0.98);
+        }
+
+        #active-workout-header.cardio-mode .rest-timer-pill[role="button"]:active {
+            transform: scale(0.98);
+        }
+
+        #active-workout-header.minimized .active-topbar-main {
+            min-height: 64px;
+            display: flex;
+            justify-content: center;
+        }
+
+        #active-workout-header.minimized .rest-metric,
+        #active-workout-header.minimized .volume-metric,
+        #active-workout-header.minimized .finish-btn {
+            display: none;
+        }
+
+        #active-workout-header.minimized .rest-timer-pill {
+            position: static;
+            transform: none;
+            width: min(100%, 260px);
+            border-color: rgba(255, 215, 0, 0.3);
+            background: rgba(255, 215, 0, 0.1);
+        }
+
+        #active-workout-header.minimized .rest-timer-pill[role="button"]:active {
+            transform: scale(0.98);
+        }
+
+        #active-workout-header.minimized .workout-view-toggle-icon {
+            color: var(--accent-color);
+            transform: rotate(180deg);
+        }
+
+        body.workout-minimized .view-section.active:not(#active-workout-view) {
+            padding-top: calc(var(--active-workout-header-height) + 16px);
+        }
+
         /* Bottom Sticky Tabbar */
         .bottom-nav {
             position: fixed;
@@ -2999,14 +3057,17 @@
                     <strong>Vol</strong>
                     <span class="volume-value"><span id="vol-counter">0</span>kg</span>
                 </div>
-                <div class="rest-timer-pill" aria-label="운동 경과 시간">
-                    <button class="rest-timer-toggle stopwatch-toggle" id="stopwatch-toggle" type="button" onclick="toggleStopwatchPause()" aria-label="초시계 일시정지">
+                <div class="rest-timer-pill" role="button" tabindex="0" aria-label="운동 최소화" onclick="toggleActiveWorkoutView()" onkeydown="handleActiveWorkoutBarKeydown(event)">
+                    <button class="rest-timer-toggle stopwatch-toggle" id="stopwatch-toggle" type="button" onclick="event.stopPropagation(); toggleStopwatchPause()" aria-label="초시계 일시정지">
                         <svg viewBox="0 0 24 24" aria-hidden="true">
                             <rect x="7" y="5" width="3.8" height="14" rx="1"></rect>
                             <rect x="13.2" y="5" width="3.8" height="14" rx="1"></rect>
                         </svg>
                     </button>
                     <span class="stopwatch-time" id="stopwatch-display">00:00:00</span>
+                    <svg class="workout-view-toggle-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M6 9l6 6 6-6"></path>
+                    </svg>
                 </div>
                 <button class="finish-btn" id="finish-workout-btn" onclick="openFinishWorkoutModal()">완료</button>
             </div>
@@ -3555,6 +3616,8 @@
         let restTimerPaused = false;
         let activeRestExerciseIdx = null;
         let restPickerExerciseIdx = null;
+        let activeWorkoutMinimized = false;
+        let activeWorkoutScrollY = 0;
 
         // Calendar state
         let currentYear = 2026;
@@ -3574,6 +3637,51 @@
             setTimeout(updateActiveWorkoutHeaderSpace, 120);
         }
 
+        function hasActiveWorkoutSession() {
+            return !!activeWorkoutDraftCreatedAt && (activeWorkoutMode === "cardio" || !!activeWorkoutDay);
+        }
+
+        function setActiveWorkoutMinimized(isMinimized) {
+            activeWorkoutMinimized = !!isMinimized;
+            document.body.classList.toggle("workout-minimized", activeWorkoutMinimized);
+            const header = document.getElementById("active-workout-header");
+            const timerBar = header?.querySelector(".rest-timer-pill");
+            header?.classList.toggle("minimized", activeWorkoutMinimized);
+            timerBar?.setAttribute("aria-label", activeWorkoutMinimized ? "운동 화면으로 돌아가기" : "운동 최소화");
+            scheduleActiveWorkoutHeaderSpaceUpdate();
+        }
+
+        function minimizeActiveWorkout() {
+            if (activeWorkoutMinimized || !hasActiveWorkoutSession()) return;
+            activeWorkoutScrollY = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
+            saveActiveWorkoutDraftSync();
+            setActiveWorkoutMinimized(true);
+            document.getElementById("bottom-nav").style.display = "flex";
+            switchTab("home-view");
+            window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+        }
+
+        function restoreActiveWorkoutView() {
+            if (!activeWorkoutMinimized || !hasActiveWorkoutSession()) return;
+            const restoreY = activeWorkoutScrollY;
+            setActiveWorkoutMinimized(false);
+            document.getElementById("bottom-nav").style.display = "none";
+            document.querySelectorAll(".view-section").forEach(sec => sec.classList.remove("active"));
+            document.getElementById("active-workout-view").classList.add("active");
+            requestAnimationFrame(() => window.scrollTo({ top: restoreY, left: 0, behavior: "auto" }));
+        }
+
+        function toggleActiveWorkoutView() {
+            if (activeWorkoutMinimized) restoreActiveWorkoutView();
+            else minimizeActiveWorkout();
+        }
+
+        function handleActiveWorkoutBarKeydown(event) {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            toggleActiveWorkoutView();
+        }
+
         function setActiveWorkoutMode(mode = "routine") {
             activeWorkoutMode = mode;
             const header = document.getElementById("active-workout-header");
@@ -3586,6 +3694,10 @@
         function setActiveWorkoutHeaderVisible(isVisible) {
             const header = document.getElementById("active-workout-header");
             if (!header) return;
+            if (!isVisible) {
+                setActiveWorkoutMinimized(false);
+                activeWorkoutScrollY = 0;
+            }
             header.style.display = isVisible ? "flex" : "none";
             scheduleActiveWorkoutHeaderSpaceUpdate();
         }
@@ -5388,6 +5500,10 @@
         }
 
         function openRoutineRestartModal() {
+            if (activeWorkoutMinimized) {
+                restoreActiveWorkoutView();
+                return;
+            }
             const splitNum = parseInt(oneRms.activeSplit, 10) || 5;
             const progress = getRoutineProgress(splitNum);
             const versionLabel = splitNum === 2 && progress.version ? ` ${escapeHtml(progress.version)}` : "";
@@ -6199,6 +6315,10 @@
         }
 
         async function setTwoDayVersion(version, options = {}) {
+            if (activeWorkoutMinimized) {
+                restoreActiveWorkoutView();
+                return;
+            }
             if (isChangingTwoDayVersion || !version
                     || (!options.reset && version === getRoutineProgress(2).version)) return;
             isChangingTwoDayVersion = true;
@@ -6351,6 +6471,10 @@
 
         // Select a split segment
         function selectSplit(splitNum) {
+            if (activeWorkoutMinimized) {
+                restoreActiveWorkoutView();
+                return;
+            }
             if (oneRms.activeSplit === splitNum) return;
 
             oneRms.activeSplit = splitNum;
@@ -6437,10 +6561,15 @@
         }
 
         function startWorkout(dayId) {
+            if (activeWorkoutMinimized) {
+                restoreActiveWorkoutView();
+                return;
+            }
             beginWorkout(dayId);
         }
 
         function openActiveWorkoutView() {
+            setActiveWorkoutMinimized(false);
             document.getElementById("bottom-nav").style.display = "none";
             setActiveWorkoutHeaderVisible(true);
             document.querySelectorAll(".view-section").forEach(sec => {
@@ -6451,6 +6580,10 @@
         }
 
         function startFreeWorkout() {
+            if (activeWorkoutMinimized) {
+                restoreActiveWorkoutView();
+                return;
+            }
             if (!activeWorkoutDay && !activeWorkoutDraftDisabled && DraftManager.hasDraftSignal()) {
                 promptActiveWorkoutDraftIfAvailable().then(found => {
                     if (!found) {
@@ -6484,6 +6617,10 @@
         }
 
         function startCardioWorkout() {
+            if (activeWorkoutMinimized) {
+                restoreActiveWorkoutView();
+                return;
+            }
             setActiveWorkoutMode("cardio");
             activeWorkoutDraftDisabled = true;
             activeWorkoutDraftId = null;
