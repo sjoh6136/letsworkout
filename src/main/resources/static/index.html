@@ -401,6 +401,7 @@
         }
 
         #active-workout-header .workout-view-toggle-icon {
+            display: none;
             width: 16px;
             height: 16px;
             flex: 0 0 16px;
@@ -415,14 +416,20 @@
 
         #active-workout-header .rest-timer-pill[role="button"] {
             cursor: pointer;
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
         }
 
-        #active-workout-header .rest-timer-pill[role="button"]:active {
-            transform: translate(-50%, -50%) scale(0.98);
+        #active-workout-header .stopwatch-copy {
+            display: flex;
+            align-items: center;
+            min-width: 0;
         }
 
-        #active-workout-header.cardio-mode .rest-timer-pill[role="button"]:active {
-            transform: scale(0.98);
+        #active-workout-header .minimized-workout-icon,
+        #active-workout-header .minimized-workout-label {
+            display: none;
         }
 
         #active-workout-header.minimized .active-topbar-main {
@@ -440,7 +447,11 @@
         #active-workout-header.minimized .rest-timer-pill {
             position: static;
             transform: none;
-            width: min(100%, 260px);
+            width: 100%;
+            height: 52px;
+            justify-content: flex-start;
+            gap: 10px;
+            padding: 0 12px;
             border-color: rgba(255, 215, 0, 0.3);
             background: rgba(255, 215, 0, 0.1);
         }
@@ -450,8 +461,58 @@
         }
 
         #active-workout-header.minimized .workout-view-toggle-icon {
+            display: block;
             color: var(--accent-color);
             transform: rotate(180deg);
+        }
+
+        #active-workout-header.minimized .stopwatch-toggle {
+            display: none;
+        }
+
+        #active-workout-header.minimized .minimized-workout-icon {
+            width: 30px;
+            height: 30px;
+            flex: 0 0 30px;
+            border-radius: 10px;
+            background: rgba(255, 215, 0, 0.12);
+            color: var(--accent-color);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #active-workout-header.minimized .minimized-workout-icon svg {
+            width: 17px;
+            height: 17px;
+            fill: none;
+            stroke: currentColor;
+            stroke-width: 2.2;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+        }
+
+        #active-workout-header.minimized .stopwatch-copy {
+            flex: 1;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 3px;
+        }
+
+        #active-workout-header.minimized .rest-timer-pill .stopwatch-time {
+            min-width: 0;
+        }
+
+        #active-workout-header.minimized .minimized-workout-label {
+            display: block;
+            max-width: 100%;
+            color: rgba(255, 255, 255, 0.58);
+            font-size: 10px;
+            font-weight: 700;
+            line-height: 1;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
 
         body.workout-minimized .view-section.active:not(#active-workout-view) {
@@ -3057,14 +3118,22 @@
                     <strong>Vol</strong>
                     <span class="volume-value"><span id="vol-counter">0</span>kg</span>
                 </div>
-                <div class="rest-timer-pill" role="button" tabindex="0" aria-label="운동 최소화" onclick="toggleActiveWorkoutView()" onkeydown="handleActiveWorkoutBarKeydown(event)">
+                <div class="rest-timer-pill" role="button" tabindex="0" aria-label="초시계 영역을 아래로 쓸어내려 운동 최소화" onclick="handleActiveWorkoutBarClick(event)" onkeydown="handleActiveWorkoutBarKeydown(event)" onpointerdown="handleActiveWorkoutBarPointerDown(event)" onpointermove="handleActiveWorkoutBarPointerMove(event)" onpointerup="clearActiveWorkoutBarSwipe(event)" onpointercancel="clearActiveWorkoutBarSwipe(event)">
+                    <span class="minimized-workout-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24">
+                            <path d="M6 7v10M18 7v10M3 9v6M21 9v6M6 12h12"></path>
+                        </svg>
+                    </span>
                     <button class="rest-timer-toggle stopwatch-toggle" id="stopwatch-toggle" type="button" onclick="event.stopPropagation(); toggleStopwatchPause()" aria-label="초시계 일시정지">
                         <svg viewBox="0 0 24 24" aria-hidden="true">
                             <rect x="7" y="5" width="3.8" height="14" rx="1"></rect>
                             <rect x="13.2" y="5" width="3.8" height="14" rx="1"></rect>
                         </svg>
                     </button>
-                    <span class="stopwatch-time" id="stopwatch-display">00:00:00</span>
+                    <span class="stopwatch-copy">
+                        <span class="stopwatch-time" id="stopwatch-display">00:00:00</span>
+                        <span class="minimized-workout-label" id="minimized-workout-label">운동 진행 중</span>
+                    </span>
                     <svg class="workout-view-toggle-icon" viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M6 9l6 6 6-6"></path>
                     </svg>
@@ -3618,6 +3687,8 @@
         let restPickerExerciseIdx = null;
         let activeWorkoutMinimized = false;
         let activeWorkoutScrollY = 0;
+        let activeWorkoutBarSwipe = null;
+        let activeWorkoutBarClickSuppressedUntil = 0;
 
         // Calendar state
         let currentYear = 2026;
@@ -3643,17 +3714,21 @@
 
         function setActiveWorkoutMinimized(isMinimized) {
             activeWorkoutMinimized = !!isMinimized;
+            activeWorkoutBarSwipe = null;
             document.body.classList.toggle("workout-minimized", activeWorkoutMinimized);
             const header = document.getElementById("active-workout-header");
             const timerBar = header?.querySelector(".rest-timer-pill");
             header?.classList.toggle("minimized", activeWorkoutMinimized);
-            timerBar?.setAttribute("aria-label", activeWorkoutMinimized ? "운동 화면으로 돌아가기" : "운동 최소화");
+            timerBar?.setAttribute("aria-label", activeWorkoutMinimized ? "운동 화면으로 돌아가기" : "초시계 영역을 아래로 쓸어내려 운동 최소화");
             scheduleActiveWorkoutHeaderSpaceUpdate();
         }
 
         function minimizeActiveWorkout() {
             if (activeWorkoutMinimized || !hasActiveWorkoutSession()) return;
             activeWorkoutScrollY = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
+            const workoutTitle = document.getElementById("active-day-title")?.innerText?.trim() || "운동";
+            const minimizedLabel = document.getElementById("minimized-workout-label");
+            if (minimizedLabel) minimizedLabel.innerText = `${workoutTitle} · 운동 진행 중`;
             saveActiveWorkoutDraftSync();
             setActiveWorkoutMinimized(true);
             document.getElementById("bottom-nav").style.display = "flex";
@@ -3674,6 +3749,40 @@
         function toggleActiveWorkoutView() {
             if (activeWorkoutMinimized) restoreActiveWorkoutView();
             else minimizeActiveWorkout();
+        }
+
+        function handleActiveWorkoutBarClick(event) {
+            if (Date.now() < activeWorkoutBarClickSuppressedUntil) {
+                event.preventDefault();
+                return;
+            }
+            if (activeWorkoutMinimized) restoreActiveWorkoutView();
+        }
+
+        function handleActiveWorkoutBarPointerDown(event) {
+            if (activeWorkoutMinimized || event.target?.closest?.("#stopwatch-toggle")) return;
+            activeWorkoutBarSwipe = {
+                pointerId: event.pointerId,
+                startX: event.clientX,
+                startY: event.clientY
+            };
+            event.currentTarget?.setPointerCapture?.(event.pointerId);
+        }
+
+        function handleActiveWorkoutBarPointerMove(event) {
+            if (!activeWorkoutBarSwipe || activeWorkoutBarSwipe.pointerId !== event.pointerId) return;
+            const deltaX = event.clientX - activeWorkoutBarSwipe.startX;
+            const deltaY = event.clientY - activeWorkoutBarSwipe.startY;
+            if (deltaY < 44 || deltaY <= Math.abs(deltaX) * 1.2) return;
+            event.preventDefault();
+            activeWorkoutBarSwipe = null;
+            activeWorkoutBarClickSuppressedUntil = Date.now() + 500;
+            minimizeActiveWorkout();
+        }
+
+        function clearActiveWorkoutBarSwipe(event) {
+            if (!activeWorkoutBarSwipe || activeWorkoutBarSwipe.pointerId !== event.pointerId) return;
+            activeWorkoutBarSwipe = null;
         }
 
         function handleActiveWorkoutBarKeydown(event) {
