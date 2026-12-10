@@ -3536,6 +3536,10 @@
         let authSetupRequired = false;
         let authMode = "login";
         let appInitialized = false;
+        const AUTH_CONTEXT_STORAGE_KEY = "lw_auth_context_changed_v1";
+        let authRequestEpoch = 0;
+        let authRequestController = new AbortController();
+        let authContextRefreshPromise = null;
 
         // Stopwatch state
         let stopwatchElapsedMs = 0;
@@ -3612,9 +3616,7 @@
                 showAuthOverlay(status.setupRequired);
                 return;
             }
-            authUser = status.user;
-            hideAuthOverlay();
-            await initializeApp();
+            await applyAuthStatus(status);
         });
 
         async function initializeApp() {
@@ -3657,6 +3659,126 @@
             return new Promise(resolve => setTimeout(resolve, ms));
         }
 
+        function rotateAuthRequestContext() {
+            authRequestEpoch += 1;
+            authRequestController.abort();
+            authRequestController = new AbortController();
+        }
+
+        function resetAccountRuntimeState() {
+            if (settingsSaveTimer) clearTimeout(settingsSaveTimer);
+            if (activeWorkoutDraftSaveTimer) clearTimeout(activeWorkoutDraftSaveTimer);
+            if (pendingWorkoutRetryTimer) clearTimeout(pendingWorkoutRetryTimer);
+            if (pendingCardioRetryTimer) clearTimeout(pendingCardioRetryTimer);
+            settingsSaveTimer = null;
+            activeWorkoutDraftSaveTimer = null;
+            pendingWorkoutRetryTimer = null;
+            pendingCardioRetryTimer = null;
+            settingsSaveVersion += 1;
+            routineProgressRequestCounter += 1;
+            Object.keys(routineProgressMutationBarrier).forEach(key => delete routineProgressMutationBarrier[key]);
+            Object.keys(routineProgressAppliedRequest).forEach(key => delete routineProgressAppliedRequest[key]);
+            Object.keys(routineStatusAppliedRequest).forEach(key => delete routineStatusAppliedRequest[key]);
+            stopStopwatch();
+            stopRestTimer();
+            stopWorkoutKeepAlive();
+            oneRms = { squat: 150.0, bench: 100.0, deadlift: 160.0, ohp: 60.0, activeSplit: 5 };
+            sheetsConnected = false;
+            routineData = {};
+            routineProgress = {};
+            routineProgressLoaded = false;
+            pendingRoutineRestartSplit = null;
+            twoDayProgram = { version: "ver.1", nextVersion: "ver.2", week: 1, blockLength: 12,
+                baselineLogCount: 0, updatedAt: "", activeCycleId: "", versionCycles: [], phase: "training" };
+            completedLogs = [];
+            cardioLogs = [];
+            replacementLogs = [];
+            currentDayId = "Day 1";
+            activeWorkoutDay = null;
+            activeWorkoutMode = "routine";
+            replacementExerciseIdx = null;
+            nextRecommendedDayId = "Day 1";
+            activeWorkoutDraftDisabled = false;
+            activeWorkoutDraftId = null;
+            activeWorkoutDraftCreatedAt = null;
+            activeWorkoutSubmissionId = null;
+            activeWorkoutRoutineVersion = "";
+            activeWorkoutCycleId = "";
+            pendingActiveWorkoutDraft = null;
+            isFinishingWorkout = false;
+            pendingWorkoutRetryInFlight = false;
+            activeFinishPendingSubmissionId = null;
+            pendingCardioRetryInFlight = false;
+            activeCardioFinishPendingSubmissionId = null;
+            activeHistoryExerciseName = "";
+            activeHistoryPoints = [];
+            gyms = [];
+            activeGymId = null;
+            selectedCalendarDate = null;
+            appInitialized = false;
+        }
+
+        async function applyAuthStatus(status, message = "") {
+            const previousOwner = currentStorageOwner();
+            const nextUser = status?.authenticated ? status.user : null;
+            const nextOwner = String(nextUser?.username || "").trim().toLowerCase();
+            if (previousOwner && previousOwner !== nextOwner && activeWorkoutDay) {
+                saveActiveWorkoutDraftSync();
+            }
+            rotateAuthRequestContext();
+            resetAccountRuntimeState();
+            authUser = nextUser;
+            authSetupRequired = !!status?.setupRequired;
+            if (!authUser) {
+                setActiveWorkoutHeaderVisible(false);
+                document.getElementById("bottom-nav").style.display = "flex";
+                switchTab("home-view");
+                showAuthOverlay(authSetupRequired, message || "로그인이 필요합니다.");
+                return false;
+            }
+            await initializeApp();
+            hideAuthOverlay();
+            return true;
+        }
+
+        async function refreshAuthContextFromServer() {
+            if (authContextRefreshPromise) return authContextRefreshPromise;
+            authContextRefreshPromise = (async () => {
+                const status = await fetchAuthStatus();
+                return applyAuthStatus(status, "다른 탭에서 로그인 계정이 변경되었습니다.");
+            })();
+            try {
+                return await authContextRefreshPromise;
+            } finally {
+                authContextRefreshPromise = null;
+            }
+        }
+
+        function announceAuthContextChange(user = authUser) {
+            try {
+                localStorage.setItem(AUTH_CONTEXT_STORAGE_KEY, JSON.stringify({
+                    owner: String(user?.username || "").trim().toLowerCase(),
+                    changedAt: Date.now(),
+                    nonce: Math.random().toString(16).slice(2)
+                }));
+            } catch (err) {
+                console.warn("계정 변경 알림 저장 실패", err);
+            }
+        }
+
+        window.addEventListener("storage", event => {
+            if (event.key !== AUTH_CONTEXT_STORAGE_KEY || !event.newValue) return;
+            let nextOwner = "";
+            try {
+                nextOwner = String(JSON.parse(event.newValue)?.owner || "").trim().toLowerCase();
+            } catch (_) {
+                return;
+            }
+            if (nextOwner === currentStorageOwner()) return;
+            rotateAuthRequestContext();
+            refreshAuthContextFromServer().catch(err => console.error("계정 변경 동기화 실패", err));
+        });
+
         function pingWorkoutKeepAlive() {
             fetch("/api/workout/keepalive", {
                 method: "POST",
@@ -3685,8 +3807,6 @@
                     return { authenticated: false, setupRequired: false, user: null };
                 }
                 const data = await res.json();
-                authUser = data.user || null;
-                authSetupRequired = !!data.setupRequired;
                 return data;
             } catch (err) {
                 console.error("로그인 상태 확인 실패", err);
@@ -3787,9 +3907,8 @@
                     return;
                 }
 
-                authUser = data.user || null;
-                hideAuthOverlay();
-                await initializeApp();
+                announceAuthContextChange(data.user);
+                await applyAuthStatus({ authenticated: true, user: data.user, setupRequired: false });
             } catch (err) {
                 console.error("로그인 요청 실패", err);
                 setAuthError("서버에 연결하지 못했습니다. 잠시 후 다시 시도해주세요.");
@@ -3799,43 +3918,38 @@
         }
 
         async function handleUnauthorized() {
+            const previousOwner = currentStorageOwner();
             const status = await fetchAuthStatus();
-            if (status.authenticated) {
-                authUser = status.user || authUser;
-                hideAuthOverlay();
+            const nextOwner = String(status?.user?.username || "").trim().toLowerCase();
+            if (status.authenticated && nextOwner === previousOwner) {
                 return true;
             }
-
-            authUser = null;
-            appInitialized = false;
-            stopStopwatch();
-            setActiveWorkoutHeaderVisible(false);
-            document.getElementById("bottom-nav").style.display = "flex";
-            showAuthOverlay(status.setupRequired, "로그인이 필요합니다.");
+            await applyAuthStatus(status, "로그인이 필요합니다.");
             return false;
         }
 
         async function logout() {
             if (!confirm("로그아웃할까요? 이 브라우저의 자동 로그인이 해제됩니다.")) return;
+            let logoutCompleted = false;
             try {
-                await fetch("/api/auth/logout", {
+                const res = await fetch("/api/auth/logout", {
                     method: "POST",
                     credentials: "same-origin",
                     cache: "no-store"
                 });
+                logoutCompleted = res.ok;
             } catch (err) {
                 console.error("로그아웃 실패", err);
             }
-            appInitialized = false;
-            stopStopwatch();
-            activeWorkoutDay = null;
-            activeWorkoutDraftDisabled = true;
             clearActiveWorkoutDraft({ preservePending: true });
+            rotateAuthRequestContext();
+            resetAccountRuntimeState();
             authUser = null;
             setActiveWorkoutHeaderVisible(false);
             document.getElementById("bottom-nav").style.display = "flex";
             switchTab("home-view");
             showAuthOverlay(false);
+            if (logoutCompleted) announceAuthContextChange(null);
         }
 
         async function fetchWithTimeout(url, options = {}) {
@@ -3862,10 +3976,26 @@
         }
 
         async function apiFetch(url, options = {}, retries = 3) {
+            const requestOwner = currentStorageOwner();
+            const requestEpoch = authRequestEpoch;
+            const requestSignal = authRequestController.signal;
+            const headers = { ...(options.headers || {}) };
+            if (requestOwner) headers["X-LW-Expected-Username"] = requestOwner;
+            const requestOptions = { ...options, headers, signal: options.signal || requestSignal };
+            const accountContextChanged = () =>
+                requestEpoch !== authRequestEpoch || requestOwner !== currentStorageOwner();
+            const accountChangedError = () => new Error("AccountChanged");
             let lastError = null;
             for (let attempt = 0; attempt <= retries; attempt++) {
                 try {
-                    const res = await fetchWithTimeout(url, { cache: "no-store", credentials: "same-origin", ...options });
+                    const res = await fetchWithTimeout(url, {
+                        cache: "no-store", credentials: "same-origin", ...requestOptions
+                    });
+                    if (accountContextChanged()) throw accountChangedError();
+                    if (res.status === 409 && res.headers?.get("X-LW-Account-Changed") === "1") {
+                        await refreshAuthContextFromServer();
+                        throw accountChangedError();
+                    }
                     if (res.status === 401 && !url.startsWith("/api/auth/")) {
                         const stillAuthenticated = await handleUnauthorized();
                         if (stillAuthenticated && attempt < retries) {
@@ -3878,9 +4008,10 @@
                         return res;
                     }
                 } catch (err) {
-                    if (err.message === "Unauthorized") {
+                    if (err.message === "Unauthorized" || err.message === "AccountChanged") {
                         throw err;
                     }
+                    if (accountContextChanged()) throw accountChangedError();
                     lastError = err;
                     if (attempt === retries) {
                         throw err;

@@ -1395,6 +1395,17 @@ def require_auth_for_api():
 
     user = current_user_from_cookie()
     if user:
+        expected_username = normalize_username(request.headers.get("X-LW-Expected-Username"))
+        actual_username = normalize_username(user.get("username"))
+        if expected_username and expected_username != actual_username:
+            response = jsonify({
+                "error": "account_changed",
+                "message": "다른 탭에서 로그인 계정이 변경되었습니다.",
+                "accountChanged": True,
+                "retryable": False,
+            })
+            response.headers["X-LW-Account-Changed"] = "1"
+            return response, 409
         g.current_user = user
         return None
 

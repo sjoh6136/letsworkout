@@ -453,6 +453,44 @@ class SavePathsTests(unittest.TestCase):
         self.assertEqual(response["user"]["username"],"alice")
         self.assertEqual(appended[0][0]["id"],"user_random-user-id")
 
+    def test_api_rejects_request_from_stale_account_tab(self):
+        from types import SimpleNamespace
+        node = copy.deepcopy(next(n for n in SOURCE.body
+                                  if isinstance(n, ast.FunctionDef) and n.name == "require_auth_for_api"))
+        node.decorator_list = []
+
+        class Response(dict):
+            def __init__(self, payload):
+                super().__init__(payload)
+                self.headers = {}
+
+        request = SimpleNamespace(
+            method="POST",
+            path="/api/workout/finish",
+            headers={"X-LW-Expected-Username": "alice"},
+        )
+        g = SimpleNamespace()
+        ns = {
+            "request": request,
+            "PUBLIC_AUTH_PATHS": {"/api/auth/status"},
+            "current_user_from_cookie": lambda: {"username": "bob", "id": "user_bob"},
+            "normalize_username": lambda value: str(value or "").strip().lower(),
+            "jsonify": Response,
+            "has_users": lambda: True,
+            "g": g,
+        }
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "auth-guard", "exec"), ns)
+
+        rejected = ns["require_auth_for_api"]()
+        self.assertEqual(rejected[1], 409)
+        self.assertTrue(rejected[0]["accountChanged"])
+        self.assertEqual(rejected[0].headers["X-LW-Account-Changed"], "1")
+        self.assertFalse(hasattr(g, "current_user"))
+
+        request.headers["X-LW-Expected-Username"] = "bob"
+        self.assertIsNone(ns["require_auth_for_api"]())
+        self.assertEqual(g.current_user["username"], "bob")
+
     def test_public_registration_fails_closed_when_sheet_is_unavailable(self):
         import re
         from types import SimpleNamespace
