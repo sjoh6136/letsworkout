@@ -3637,6 +3637,9 @@
         let nextRecommendedDayId = "Day 1";
         let settingsSaveVersion = 0;
         let settingsSaveTimer = null;
+        let persistedActiveSplit = 5;
+        let isSavingSplitSettings = false;
+        let isMutatingGymSettings = false;
         let isSavingSettings = false;
         let isSavingGymSettings = false;
         let activeWorkoutDraftSaveTimer = null;
@@ -3896,6 +3899,12 @@
             pendingWorkoutRetryTimer = null;
             pendingCardioRetryTimer = null;
             settingsSaveVersion += 1;
+            isSavingSplitSettings = false;
+            isSavingSettings = false;
+            isSavingGymSettings = false;
+            isMutatingGymSettings = false;
+            setSettingsSaveButtonSaving(false);
+            setGymMutationSaving(false);
             routineProgressRequestCounter += 1;
             Object.keys(routineProgressMutationBarrier).forEach(key => delete routineProgressMutationBarrier[key]);
             Object.keys(routineProgressAppliedRequest).forEach(key => delete routineProgressAppliedRequest[key]);
@@ -3904,6 +3913,7 @@
             stopRestTimer();
             stopWorkoutKeepAlive();
             oneRms = { squat: 150.0, bench: 100.0, deadlift: 160.0, ohp: 60.0, activeSplit: 5 };
+            persistedActiveSplit = 5;
             sheetsConnected = false;
             routineData = {};
             routineProgress = {};
@@ -4259,6 +4269,13 @@
                     return fallback;
                 }
             }
+        }
+
+        async function requireApiSuccess(res) {
+            if (!res.ok) {
+                throw new Error(await readApiError(res));
+            }
+            return res;
         }
 
         function readNetworkError(err) {
@@ -5307,6 +5324,12 @@
             button.innerText = isSaving ? "저장중..." : "헬스장 저장";
         }
 
+        function setGymMutationSaving(isSaving) {
+            setGymSaveButtonSaving(isSaving);
+            const select = document.getElementById("gym-select");
+            if (select) select.disabled = isSaving;
+        }
+
         function getActiveRoutineDayCount() {
             return getRoutineDayCount(oneRms.activeSplit);
         }
@@ -5728,7 +5751,10 @@
         }
 
         function applyBootstrapData(data = {}, requestContext = null) {
-            oneRms = data.oneRms || oneRms;
+            if (data.oneRms) {
+                oneRms = data.oneRms;
+                persistedActiveSplit = parseInt(oneRms.activeSplit, 10) || 5;
+            }
             sheetsConnected = !!data.sheetsConnected;
             routineData = data.routine || routineData || {};
             if (data.exerciseDefinitions) {
@@ -5796,6 +5822,7 @@
                 const res = await apiFetch("/api/workout/settings");
                 const data = await res.json();
                 oneRms = data.oneRms;
+                persistedActiveSplit = parseInt(oneRms.activeSplit, 10) || 5;
                 sheetsConnected = data.sheetsConnected;
                 updateSettingsUI();
             } catch (err) {
@@ -6077,13 +6104,19 @@
         }
 
         async function selectGymSetting(gymId) {
-            if (!gymId) return;
+            if (!gymId || isMutatingGymSettings) return;
+            const previousGymId = activeGymId;
+            const selectionEpoch = authRequestEpoch;
+            isMutatingGymSettings = true;
+            setGymMutationSaving(true);
             activeGymId = gymId;
             renderGymSettingsUI();
 
             try {
                 const res = await apiFetch(`/api/workout/gyms/select/${encodeURIComponent(gymId)}`, { method: "POST" });
+                await requireApiSuccess(res);
                 const data = await res.json().catch(() => ({}));
+                if (data.success === false) throw new Error("헬스장 선택을 저장하지 못했습니다.");
                 if (Array.isArray(data.gyms)) {
                     setGymState(data.gyms, data.activeGymId || gymId);
                 } else if (data.activeGymId) {
@@ -6100,12 +6133,26 @@
                     .catch(err => console.error("루틴 재계산 실패", err));
             } catch (err) {
                 console.error("헬스장 선택 실패", err);
+                if (selectionEpoch === authRequestEpoch) {
+                    activeGymId = previousGymId;
+                    renderGymSettingsUI();
+                    alert("헬스장 선택을 저장하지 못해 이전 설정으로 되돌렸습니다.");
+                }
+            } finally {
+                if (selectionEpoch === authRequestEpoch) {
+                    isMutatingGymSettings = false;
+                    setGymMutationSaving(false);
+                }
             }
         }
 
         async function addGymSetting() {
+            if (isMutatingGymSettings) return;
             const nextName = getNextGymName();
             if (!confirm(`${nextName}을 추가할까요?`)) return;
+            const mutationEpoch = authRequestEpoch;
+            isMutatingGymSettings = true;
+            setGymMutationSaving(true);
 
             try {
                 const res = await apiFetch("/api/workout/gyms", {
@@ -6118,7 +6165,9 @@
                         dumbbellInterval: 2.0
                     })
                 });
+                await requireApiSuccess(res);
                 const data = await res.json();
+                if (data.success === false) throw new Error("헬스장을 추가하지 못했습니다.");
                 if (Array.isArray(data.gyms)) {
                     setGymState(data.gyms, data.activeGymId || data.activeGym?.id);
                 } else {
@@ -6128,69 +6177,92 @@
                 switchSettingsPanel("gym");
             } catch (err) {
                 console.error("헬스장 추가 실패", err);
+                alert("헬스장을 추가하지 못했습니다. 다시 시도해주세요.");
+            } finally {
+                if (mutationEpoch === authRequestEpoch) {
+                    isMutatingGymSettings = false;
+                    setGymMutationSaving(false);
+                }
             }
         }
 
         async function saveGymSettings() {
-            if (isSavingGymSettings) return;
+            if (isSavingGymSettings || isMutatingGymSettings) return;
             const gym = getActiveGym();
             const body = collectGymForm();
+            const mutationEpoch = authRequestEpoch;
 
             isSavingGymSettings = true;
-            setGymSaveButtonSaving(true);
+            isMutatingGymSettings = true;
+            setGymMutationSaving(true);
             try {
                 const res = await apiFetch(`/api/workout/gyms/${encodeURIComponent(gym.id)}`, {
                     method: "PUT",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(body)
                 });
-                if (res.ok) {
-                    const saved = await res.json().catch(() => ({}));
-                    if (Array.isArray(saved.gyms)) {
-                        setGymState(saved.gyms, saved.activeGymId || activeGymId);
-                    } else {
-                        const idx = gyms.findIndex(item => item.id === gym.id);
-                        const updatedGym = { ...gym, ...body, ...(saved.id ? saved : {}) };
-                        if (idx >= 0) gyms[idx] = updatedGym;
-                        setGymState(gyms, activeGymId);
-                    }
-                    renderGymSettingsUI();
-                    updateRecommendationUI();
-                    renderSplitSelectorGrid();
-                    alert("헬스장 설정이 저장되었습니다.");
-                    fetchRoutine()
-                        .then(() => {
-                            updateRecommendationUI();
-                            renderSplitSelectorGrid();
-                        })
-                        .catch(err => console.error("루틴 재계산 실패", err));
+                await requireApiSuccess(res);
+                const saved = await res.json().catch(() => ({}));
+                if (saved.success === false) throw new Error("헬스장 설정을 저장하지 못했습니다.");
+                if (Array.isArray(saved.gyms)) {
+                    setGymState(saved.gyms, saved.activeGymId || activeGymId);
+                } else {
+                    const idx = gyms.findIndex(item => item.id === gym.id);
+                    const updatedGym = { ...gym, ...body, ...(saved.id ? saved : {}) };
+                    if (idx >= 0) gyms[idx] = updatedGym;
+                    setGymState(gyms, activeGymId);
                 }
+                renderGymSettingsUI();
+                updateRecommendationUI();
+                renderSplitSelectorGrid();
+                alert("헬스장 설정이 저장되었습니다.");
+                fetchRoutine()
+                    .then(() => {
+                        updateRecommendationUI();
+                        renderSplitSelectorGrid();
+                    })
+                    .catch(err => console.error("루틴 재계산 실패", err));
             } catch (err) {
                 console.error("헬스장 저장 실패", err);
+                alert("헬스장 설정을 저장하지 못했습니다. 입력값은 유지됩니다. 다시 시도해주세요.");
             } finally {
-                isSavingGymSettings = false;
-                setGymSaveButtonSaving(false);
+                if (mutationEpoch === authRequestEpoch) {
+                    isSavingGymSettings = false;
+                    isMutatingGymSettings = false;
+                    setGymMutationSaving(false);
+                }
             }
         }
 
         async function deleteActiveGym() {
+            if (isMutatingGymSettings) return;
             const gym = getActiveGym();
             if (!gym || gyms.length <= 1) {
                 alert("헬스장은 최소 1개가 필요합니다.");
                 return;
             }
             if (!confirm(`${gym.name} 설정을 삭제할까요?`)) return;
+            const mutationEpoch = authRequestEpoch;
+            isMutatingGymSettings = true;
+            setGymMutationSaving(true);
 
             try {
                 const res = await apiFetch(`/api/workout/gyms/${encodeURIComponent(gym.id)}`, { method: "DELETE" });
-                if (res.ok) {
-                    await fetchGyms();
-                    await fetchRoutine();
-                    updateRecommendationUI();
-                    renderSplitSelectorGrid();
-                }
+                await requireApiSuccess(res);
+                const data = await res.json().catch(() => ({}));
+                if (data.success !== true) throw new Error("헬스장을 삭제하지 못했습니다.");
+                await fetchGyms();
+                await fetchRoutine();
+                updateRecommendationUI();
+                renderSplitSelectorGrid();
             } catch (err) {
                 console.error("헬스장 삭제 실패", err);
+                alert("헬스장을 삭제하지 못했습니다. 다시 시도해주세요.");
+            } finally {
+                if (mutationEpoch === authRequestEpoch) {
+                    isMutatingGymSettings = false;
+                    setGymMutationSaving(false);
+                }
             }
         }
 
@@ -6584,13 +6656,14 @@
                 restoreActiveWorkoutView();
                 return;
             }
-            if (oneRms.activeSplit === splitNum) return;
+            if (oneRms.activeSplit === splitNum || isSavingSplitSettings || isSavingSettings) return;
 
+            isSavingSplitSettings = true;
+            setSettingsSaveButtonSaving(true);
             oneRms.activeSplit = splitNum;
             nextRecommendedDayId = getNextRoutineDayIdForSplit(splitNum);
 
             setActiveSplitSegmentUI();
-            updateSettingsUI();
             updateRecommendationUI();
             renderTwoDayProgramPanel();
             renderSplitSelectorGrid();
@@ -7492,6 +7565,7 @@
         }
 
         async function saveOnboardingGym() {
+            if (isMutatingGymSettings) return;
             const name = document.getElementById("onboard-gym-name").value || "우리동네 헬스장";
             const interval = parseFloat(document.getElementById("onboard-db-interval").value) || 2.0;
             
@@ -7499,9 +7573,11 @@
             document.querySelectorAll(".plate-check:checked").forEach(cb => {
                 plates.push(parseFloat(cb.value));
             });
+            const mutationEpoch = authRequestEpoch;
+            isMutatingGymSettings = true;
 
             try {
-                await apiFetch("/api/workout/gyms", {
+                const res = await apiFetch("/api/workout/gyms", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
@@ -7511,6 +7587,9 @@
                         dumbbellInterval: interval
                     })
                 });
+                await requireApiSuccess(res);
+                const saved = await res.json().catch(() => ({}));
+                if (saved.success === false) throw new Error("헬스장 설정을 저장하지 못했습니다.");
                 await fetchGyms();
                 await fetchRoutine();
                 localStorage.setItem(getGymOnboardingKey(), "true");
@@ -7518,6 +7597,11 @@
                 document.getElementById("onboarding-overlay").style.display = "none";
             } catch (e) {
                 console.error("Onboarding failed", e);
+                alert("헬스장 설정을 저장하지 못했습니다. 입력값은 유지됩니다. 다시 시도해주세요.");
+            } finally {
+                if (mutationEpoch === authRequestEpoch) {
+                    isMutatingGymSettings = false;
+                }
             }
         }
 
@@ -9083,12 +9167,13 @@
 
         // Save Settings (Manual button click)
         async function saveSettings() {
-            if (isSavingSettings) return;
+            if (isSavingSettings || isSavingSplitSettings) return;
             if (settingsSaveTimer) {
                 clearTimeout(settingsSaveTimer);
                 settingsSaveTimer = null;
             }
             settingsSaveVersion++;
+            const settingsEpoch = authRequestEpoch;
             const body = {
                 squat: parseFloat(document.getElementById("input-squat").value) || 150.0,
                 bench: parseFloat(document.getElementById("input-bench").value) || 100.0,
@@ -9104,16 +9189,19 @@
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(body)
                 });
-                if (res.ok) {
-                    oneRms = await res.json();
-                    await fetchBootstrap();
-                    alert("SBD 기준중량이 저장되었습니다.");
-                }
+                await requireApiSuccess(res);
+                oneRms = await res.json();
+                persistedActiveSplit = parseInt(oneRms.activeSplit, 10) || 5;
+                await fetchBootstrap();
+                alert("SBD 기준중량이 저장되었습니다.");
             } catch (err) {
                 console.error("1RM 저장 실패", err);
+                alert("SBD 기준중량을 저장하지 못했습니다. 입력값은 유지됩니다. 다시 시도해주세요.");
             } finally {
-                isSavingSettings = false;
-                setSettingsSaveButtonSaving(false);
+                if (settingsEpoch === authRequestEpoch) {
+                    isSavingSettings = false;
+                    setSettingsSaveButtonSaving(false);
+                }
             }
         }
 
@@ -9142,14 +9230,28 @@
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(body)
                 });
-                if (res.ok) {
-                    const saved = await res.json();
-                    if (saveVersion === settingsSaveVersion) {
-                        oneRms = saved;
-                    }
+                await requireApiSuccess(res);
+                const saved = await res.json();
+                if (saveVersion === settingsSaveVersion) {
+                    oneRms = saved;
+                    persistedActiveSplit = parseInt(saved.activeSplit, 10) || 5;
                 }
             } catch (err) {
                 console.error("Split 설정 변경 실패", err);
+                if (saveVersion === settingsSaveVersion) {
+                    oneRms.activeSplit = persistedActiveSplit;
+                    nextRecommendedDayId = getNextRoutineDayIdForSplit(persistedActiveSplit);
+                    setActiveSplitSegmentUI();
+                    updateRecommendationUI();
+                    renderTwoDayProgramPanel();
+                    renderSplitSelectorGrid();
+                    alert("분할 설정을 저장하지 못해 이전 설정으로 되돌렸습니다. 다시 시도해주세요.");
+                }
+            } finally {
+                if (saveVersion === settingsSaveVersion) {
+                    isSavingSplitSettings = false;
+                    setSettingsSaveButtonSaving(false);
+                }
             }
         }
 

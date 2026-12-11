@@ -61,6 +61,12 @@ class RoutineProgressConflictError(RoutineProgressSaveError):
     pass
 
 
+class SettingsSaveError(RuntimeError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 _ROUTINES_CACHE = None
 _TWO_DAY_VERSIONS_CACHE = None
 _EXERCISE_DEFINITIONS_CACHE = None
@@ -84,6 +90,15 @@ DEFAULT_GYM = {
 
 
 app = Flask(__name__, static_folder=None)
+
+
+@app.errorhandler(SettingsSaveError)
+def handle_settings_save_error(error):
+    return jsonify({
+        "error": error.code,
+        "message": str(error),
+        "retryable": True,
+    }), 503
 
 
 @app.after_request
@@ -1812,48 +1827,113 @@ def load_state(force_refresh=False, username="", user_id=""):
     return state
 
 
-def save_state(state, sync_one_rms=True, sync_gyms=True, username="", user_id="") -> None:
+def load_settings_state(username="", user_id="", require_sheet=False):
+    username = normalize_username(username)
+    state = load_file_state(username)
+    store = sheets_store()
+    if require_sheet and not store.connected:
+        raise SettingsSaveError(
+            "sheet_unavailable",
+            "Google Sheets 연결이 끊겨 설정을 불러오지 못했습니다.",
+        )
+    if store.connected:
+        try:
+            state["oneRms"].update(store.load_one_rms(username, user_id))
+        except Exception as exc:
+            if require_sheet:
+                raise SettingsSaveError(
+                    "sheet_load_failed",
+                    "현재 설정을 Google Sheets에서 확인하지 못했습니다.",
+                ) from exc
+            print(f"[warn] failed to load 1RM from Google Sheets, using local file state: {exc}")
+    return state
+
+
+def save_state(state, sync_one_rms=True, sync_gyms=True, username="", user_id="", require_sheet=False,
+               cache_state=True) -> None:
     username = normalize_username(username)
     state["activeGymId"], state["gyms"] = normalize_gym_state(state.get("activeGymId"), state.get("gyms"))
     store = sheets_store()
+    if require_sheet and (sync_one_rms or sync_gyms) and not store.connected:
+        raise SettingsSaveError(
+            "sheet_unavailable",
+            "Google Sheets 연결이 끊겨 설정을 저장하지 못했습니다.",
+        )
     if store.connected:
         if sync_one_rms:
             try:
                 store.save_one_rms(state.get("oneRms", {}), username, user_id)
             except Exception as exc:
+                if require_sheet:
+                    raise SettingsSaveError(
+                        "sheet_save_failed",
+                        "SBD 기준중량과 분할 설정을 Google Sheets에 저장하지 못했습니다.",
+                    ) from exc
                 print(f"[warn] failed to save 1RM to Google Sheets: {exc}")
         if sync_gyms:
             try:
                 store.save_gyms(state.get("activeGymId"), state.get("gyms", []), username, user_id)
             except Exception as exc:
+                if require_sheet:
+                    raise SettingsSaveError(
+                        "sheet_save_failed",
+                        "헬스장 설정을 Google Sheets에 저장하지 못했습니다.",
+                    ) from exc
                 print(f"[warn] failed to save gym settings to Google Sheets: {exc}")
     save_json(state_file_for_username(username), state)
-    set_state_cache(state, username)
+    if cache_state:
+        set_state_cache(state, username)
+    else:
+        invalidate_state_cache(username)
 
 
-def load_gym_state(username="", user_id=""):
+def load_gym_state(username="", user_id="", require_sheet=False):
     username = normalize_username(username)
     state = load_file_state(username)
     store = sheets_store()
+    if require_sheet and not store.connected:
+        raise SettingsSaveError(
+            "sheet_unavailable",
+            "Google Sheets 연결이 끊겨 헬스장 설정을 불러오지 못했습니다.",
+        )
     if store.connected:
         try:
             active_gym_id, gyms = store.load_gyms(username, user_id)
             if gyms:
                 state["activeGymId"], state["gyms"] = active_gym_id, gyms
+            elif require_sheet:
+                state["activeGymId"], state["gyms"] = normalize_gym_state(
+                    DEFAULT_GYM["id"], [copy.deepcopy(DEFAULT_GYM)]
+                )
         except Exception as exc:
+            if require_sheet:
+                raise SettingsSaveError(
+                    "sheet_load_failed",
+                    "현재 헬스장 설정을 Google Sheets에서 확인하지 못했습니다.",
+                ) from exc
             print(f"[warn] failed to load gym settings from Google Sheets, using local file state: {exc}")
     state["activeGymId"], state["gyms"] = normalize_gym_state(state.get("activeGymId"), state.get("gyms"))
     return state
 
 
-def save_gym_state(state, username="", user_id="") -> None:
+def save_gym_state(state, username="", user_id="", require_sheet=False) -> None:
     username = normalize_username(username)
     state["activeGymId"], state["gyms"] = normalize_gym_state(state.get("activeGymId"), state.get("gyms"))
     store = sheets_store()
+    if require_sheet and not store.connected:
+        raise SettingsSaveError(
+            "sheet_unavailable",
+            "Google Sheets 연결이 끊겨 헬스장 설정을 저장하지 못했습니다.",
+        )
     if store.connected:
         try:
             store.save_gyms(state.get("activeGymId"), state.get("gyms", []), username, user_id)
         except Exception as exc:
+            if require_sheet:
+                raise SettingsSaveError(
+                    "sheet_save_failed",
+                    "헬스장 설정을 Google Sheets에 저장하지 못했습니다.",
+                ) from exc
             print(f"[warn] failed to save gym settings to Google Sheets: {exc}")
     save_json(state_file_for_username(username), state)
     invalidate_state_cache(username)
@@ -3103,16 +3183,24 @@ def static_files(path):
 def workout_settings():
     username = current_request_username()
     user_id = current_request_user_id()
-    state = load_state(username=username, user_id=user_id)
     if request.method == "POST":
+        state = load_settings_state(username, user_id, require_sheet=True)
         body = request.get_json(silent=True) or {}
         for key, default in DEFAULT_ONE_RMS.items():
             if key in body:
                 state["oneRms"][key] = bool(body[key]) if isinstance(default, bool) else as_float(body[key], default)
         state["oneRms"]["activeSplit"] = as_int(state["oneRms"].get("activeSplit"), 5)
-        save_state(state, username=username, user_id=user_id)
+        save_state(
+            state,
+            sync_gyms=False,
+            username=username,
+            user_id=user_id,
+            require_sheet=True,
+            cache_state=False,
+        )
         return jsonify(state["oneRms"])
 
+    state = load_state(username=username, user_id=user_id)
     return jsonify({"oneRms": state["oneRms"], "sheetsConnected": sheets_connected()})
 
 
@@ -3596,7 +3684,7 @@ def workout_finish():
 def workout_gyms():
     username = current_request_username()
     user_id = current_request_user_id()
-    state = load_gym_state(username, user_id)
+    state = load_gym_state(username, user_id, require_sheet=request.method == "POST")
     if request.method == "POST":
         body = request.get_json(silent=True) or {}
         gym = normalize_gym({
@@ -3610,7 +3698,7 @@ def workout_gyms():
         state["gyms"].append(gym)
         state["activeGymId"] = gym["id"]
         state["activeGymId"], state["gyms"] = normalize_gym_state(state["activeGymId"], state["gyms"])
-        save_gym_state(state, username, user_id)
+        save_gym_state(state, username, user_id, require_sheet=True)
         return jsonify({"success": True, "activeGymId": state["activeGymId"], "gyms": state["gyms"], "activeGym": active_gym(state)})
 
     return jsonify({"activeGymId": state.get("activeGymId"), "gyms": state.get("gyms", [])})
@@ -3620,7 +3708,7 @@ def workout_gyms():
 def workout_gym_detail(gym_id):
     username = current_request_username()
     user_id = current_request_user_id()
-    state = load_gym_state(username, user_id)
+    state = load_gym_state(username, user_id, require_sheet=True)
     gyms = state.get("gyms", [])
     gym = next((item for item in gyms if item.get("id") == gym_id), None)
 
@@ -3631,7 +3719,7 @@ def workout_gym_detail(gym_id):
         if state.get("activeGymId") == gym_id:
             state["activeGymId"] = state["gyms"][0]["id"]
         state["activeGymId"], state["gyms"] = normalize_gym_state(state["activeGymId"], state["gyms"])
-        save_gym_state(state, username, user_id)
+        save_gym_state(state, username, user_id, require_sheet=True)
         return jsonify({"success": True, "gyms": state["gyms"]})
 
     if gym is None:
@@ -3644,7 +3732,7 @@ def workout_gym_detail(gym_id):
         gym["availablePlates"] = clean_plates(body["availablePlates"])
     gym["dumbbellInterval"] = as_float(body.get("dumbbellInterval"), gym.get("dumbbellInterval", 2.0))
     state["activeGymId"], state["gyms"] = normalize_gym_state(state["activeGymId"], state["gyms"])
-    save_gym_state(state, username, user_id)
+    save_gym_state(state, username, user_id, require_sheet=True)
     return jsonify({"success": True, "activeGymId": state["activeGymId"], "gyms": state["gyms"], "activeGym": gym})
 
 
@@ -3652,10 +3740,10 @@ def workout_gym_detail(gym_id):
 def workout_gym_select(gym_id):
     username = current_request_username()
     user_id = current_request_user_id()
-    state = load_gym_state(username, user_id)
+    state = load_gym_state(username, user_id, require_sheet=True)
     if any(gym.get("id") == gym_id for gym in state.get("gyms", [])):
         state["activeGymId"] = gym_id
-        save_gym_state(state, username, user_id)
+        save_gym_state(state, username, user_id, require_sheet=True)
         return jsonify({"success": True, "activeGymId": state["activeGymId"], "gyms": state["gyms"], "activeGym": active_gym(state)})
     return jsonify({"success": False, "activeGymId": state.get("activeGymId"), "gyms": state.get("gyms", []), "activeGym": active_gym(state)})
 
@@ -3664,7 +3752,7 @@ def workout_gym_select(gym_id):
 def workout_gym_reset_machine(gym_id):
     username = current_request_username()
     user_id = current_request_user_id()
-    state = load_gym_state(username, user_id)
+    state = load_gym_state(username, user_id, require_sheet=True)
     exercise = (request.args.get("exercise") or "").strip()
     for gym in state.get("gyms", []):
         if gym.get("id") == gym_id:
@@ -3673,7 +3761,7 @@ def workout_gym_reset_machine(gym_id):
                 machine_map.pop(exercise, None)
             else:
                 machine_map.clear()
-            save_gym_state(state, username, user_id)
+            save_gym_state(state, username, user_id, require_sheet=True)
             return jsonify({"success": True})
     return jsonify({"success": False}), 404
 

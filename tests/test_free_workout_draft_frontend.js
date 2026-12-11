@@ -5,7 +5,8 @@ const el = id => elements[id] ||= {style: {}, classList: {add() {}, remove() {}}
 let savedRows;
 const ctx = {
     console, Date, oneRms: {activeSplit: 2}, routineData: {},
-    activeWorkoutDay: null, activeWorkoutMode: 'routine', activeWorkoutDraftDisabled: false,
+    activeWorkoutDay: null, activeWorkoutMode: 'routine', activeWorkoutMinimized: false,
+    activeWorkoutDraftDisabled: false,
     activeWorkoutDraftId: null, activeWorkoutDraftCreatedAt: null, activeWorkoutSubmissionId: null,
     activeWorkoutRoutineVersion: '', activeWorkoutCycleId: '',
     isFinishingWorkout: false, isRestoringWorkoutDraft: false, authUser: {username: 'test'},
@@ -20,6 +21,7 @@ const ctx = {
     collectActiveWorkoutRows: () => [{exIdx: 0, rows: [{setNo: 1, checked: true, weight: '25',
         reps: '10', rpe: '8', targetWeight: '30', targetReps: '12'}]}],
     setActiveWorkoutMode: mode => ctx.activeWorkoutMode = mode,
+    restoreActiveWorkoutView: () => { ctx.activeWorkoutMinimized = false; },
     openActiveWorkoutView() {}, renderExercises: day => {ctx.rendered = day;},
     stopRestTimer() {}, startStopwatch() {}, startWorkoutKeepAlive() {}, calculateVolume() {},
     setActiveWorkoutHeaderVisible() {}, setActiveSplitSegmentUI() {}, resetWorkoutScroll() {},
