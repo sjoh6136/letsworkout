@@ -3648,6 +3648,9 @@
         let activeWorkoutDraftId = null;
         let activeWorkoutDraftCreatedAt = null;
         let activeWorkoutSubmissionId = null;
+        let activeWorkoutSplit = null;
+        let activeWorkoutWeek = null;
+        let activeWorkoutProgramDay = null;
         let activeWorkoutRoutineVersion = "";
         let activeWorkoutCycleId = "";
         let pendingActiveWorkoutDraft = null;
@@ -3933,6 +3936,9 @@
             activeWorkoutDraftId = null;
             activeWorkoutDraftCreatedAt = null;
             activeWorkoutSubmissionId = null;
+            activeWorkoutSplit = null;
+            activeWorkoutWeek = null;
+            activeWorkoutProgramDay = null;
             activeWorkoutRoutineVersion = "";
             activeWorkoutCycleId = "";
             pendingActiveWorkoutDraft = null;
@@ -4840,6 +4846,8 @@
                 const createdAt = parseInt(raw.createdAt || updatedAt, 10) || updatedAt;
                 const stopwatch = raw.stopwatch || {};
                 const running = stopwatch.running !== undefined ? !!stopwatch.running : !stopwatch.paused;
+                const mode = raw.mode === "free" || raw.dayId === "Free Workout" ? "free" : "routine";
+                const split = mode === "free" ? 0 : (parseInt(raw.split, 10) || oneRms.activeSplit);
 
                 return {
                     id: activeDraftStorageId(),
@@ -4849,10 +4857,12 @@
                     username: draftOwner(raw),
                     date: raw.date || getLocalDateString(new Date(createdAt)),
                     status: raw.status || "active",
-                    mode: raw.mode === "free" || raw.dayId === "Free Workout" ? "free" : "routine",
-                    split: parseInt(raw.split, 10) || oneRms.activeSplit,
-                    week: parseInt(raw.week, 10) || 1,
-                    programDay: parseInt(raw.programDay, 10) || 1,
+                    mode,
+                    split,
+                    routineVersion: mode === "routine" ? String(raw.routineVersion || "") : "",
+                    cycleId: mode === "routine" ? String(raw.cycleId || "") : "",
+                    week: mode === "free" ? 0 : (parseInt(raw.week, 10) || 1),
+                    programDay: mode === "free" ? 0 : (parseInt(raw.programDay, 10) || 1),
                     dayId: raw.dayId,
                     routineSnapshot,
                     dayObj: routineSnapshot,
@@ -5066,6 +5076,8 @@
             if (!activeWorkoutDay || isFinishingWorkout || activeWorkoutDraftDisabled) return null;
             syncProgressionChoicesFromDom();
             const now = Date.now();
+            const draftSplit = activeWorkoutMode === "free"
+                ? 0 : (parseInt(activeWorkoutSplit, 10) || oneRms.activeSplit);
             activeWorkoutDraftId = activeWorkoutDraftId || generateDraftId();
             activeWorkoutDraftCreatedAt = activeWorkoutDraftCreatedAt || now;
             return {
@@ -5076,11 +5088,13 @@
                 date: getLocalDateString(new Date(activeWorkoutDraftCreatedAt)),
                 status: "active",
                 mode: activeWorkoutMode,
-                split: oneRms.activeSplit,
+                split: draftSplit,
                 routineVersion: activeWorkoutRoutineVersion,
                 cycleId: activeWorkoutCycleId,
-                week: getActiveWeekNum(),
-                programDay: getActiveProgramDayNum(),
+                week: activeWorkoutMode === "free"
+                    ? 0 : (parseInt(activeWorkoutWeek, 10) || getProgramPosition(draftSplit).week),
+                programDay: activeWorkoutMode === "free"
+                    ? 0 : (parseInt(activeWorkoutProgramDay, 10) || getProgramPosition(draftSplit).programDay),
                 dayId: currentDayId,
                 routineSnapshot: activeWorkoutDay,
                 dayObj: activeWorkoutDay,
@@ -5135,6 +5149,9 @@
             activeWorkoutDraftId = null;
             activeWorkoutDraftCreatedAt = null;
             activeWorkoutSubmissionId = null;
+            activeWorkoutSplit = null;
+            activeWorkoutWeek = null;
+            activeWorkoutProgramDay = null;
             activeWorkoutRoutineVersion = "";
             activeWorkoutCycleId = "";
             pendingActiveWorkoutDraft = null;
@@ -5240,6 +5257,9 @@
             activeWorkoutDraftId = null;
             activeWorkoutDraftCreatedAt = null;
             activeWorkoutSubmissionId = null;
+            activeWorkoutSplit = null;
+            activeWorkoutWeek = null;
+            activeWorkoutProgramDay = null;
             activeWorkoutRoutineVersion = "";
             activeWorkoutCycleId = "";
             await DraftManager.clear();
@@ -5249,8 +5269,8 @@
         async function restoreActiveWorkoutDraft(draft) {
             if (!draft) return false;
 
-            const split = String(draft.split || oneRms.activeSplit);
             const isFreeWorkout = draft.mode === "free" || draft.dayId === "Free Workout";
+            const split = String(isFreeWorkout ? 0 : (parseInt(draft.split, 10) || oneRms.activeSplit));
             if (!isFreeWorkout && !routineData[split]) {
                 alert("루틴 정보를 아직 불러오지 못했습니다. 잠시 후 다시 시도해주세요.");
                 return false;
@@ -5262,7 +5282,14 @@
                 activeWorkoutDraftId = draft.draftId || generateDraftId();
                 activeWorkoutDraftCreatedAt = parseInt(draft.createdAt || draft.updatedAt || Date.now(), 10) || Date.now();
                 activeWorkoutSubmissionId = draft.submissionId || null;
-                if (!isFreeWorkout) oneRms.activeSplit = parseInt(split, 10) || oneRms.activeSplit;
+                activeWorkoutSplit = isFreeWorkout ? 0 : (parseInt(split, 10) || oneRms.activeSplit);
+                if (!isFreeWorkout) oneRms.activeSplit = activeWorkoutSplit;
+                const fallbackPosition = isFreeWorkout
+                    ? {week: 0, programDay: 0} : getProgramPosition(activeWorkoutSplit);
+                activeWorkoutWeek = isFreeWorkout
+                    ? 0 : (parseInt(draft.week, 10) || fallbackPosition.week);
+                activeWorkoutProgramDay = isFreeWorkout
+                    ? 0 : (parseInt(draft.programDay, 10) || fallbackPosition.programDay);
                 const currentProgress = split === "2" ? getRoutineProgress(2) : {};
                 activeWorkoutRoutineVersion = !isFreeWorkout && split === "2"
                     ? String(draft.routineVersion || currentProgress.version || "ver.1") : "";
@@ -5281,8 +5308,8 @@
 
                 document.getElementById("active-day-title").innerText = isFreeWorkout ? "자유운동" : getProgramWorkoutTitle(
                     activeWorkoutDay,
-                    draft.week || getActiveWeekNum(),
-                    draft.programDay || getActiveProgramDayNum()
+                    activeWorkoutWeek,
+                    activeWorkoutProgramDay
                 );
                 setActiveSplitSegmentUI();
 
@@ -6780,6 +6807,9 @@
             activeWorkoutDraftId = null;
             activeWorkoutDraftCreatedAt = Date.now();
             activeWorkoutSubmissionId = null;
+            activeWorkoutSplit = 0;
+            activeWorkoutWeek = 0;
+            activeWorkoutProgramDay = 0;
             activeWorkoutRoutineVersion = "";
             activeWorkoutCycleId = "";
             currentDayId = "Free Workout";
@@ -6808,6 +6838,9 @@
             activeWorkoutDraftId = null;
             activeWorkoutDraftCreatedAt = Date.now();
             activeWorkoutSubmissionId = null;
+            activeWorkoutSplit = null;
+            activeWorkoutWeek = null;
+            activeWorkoutProgramDay = null;
             activeWorkoutRoutineVersion = "";
             activeWorkoutCycleId = "";
             activeWorkoutDay = null;
@@ -6856,6 +6889,10 @@
 
             const dayObj = activeRoutine.find(d => d.id === dayId);
             if (!dayObj) return;
+            activeWorkoutSplit = parseInt(currentSplitStr, 10) || oneRms.activeSplit;
+            const currentPosition = getProgramPosition(activeWorkoutSplit);
+            activeWorkoutWeek = currentPosition.week;
+            activeWorkoutProgramDay = currentPosition.programDay;
             const currentProgress = currentSplitStr === "2" ? getRoutineProgress(2) : {};
             activeWorkoutRoutineVersion = currentSplitStr === "2" ? String(currentProgress.version || "ver.1") : "";
             activeWorkoutCycleId = currentSplitStr === "2" ? String(currentProgress.activeCycleId || "") : "";
@@ -8874,7 +8911,7 @@
             return usableRows.map(row => `${formatKg(row.weight)}kg×${row.reps}`).join(" · ");
         }
 
-        function buildReplacementHistoryPayload(ex, rows, currentWeek, dayId, submissionId) {
+        function buildReplacementHistoryPayload(ex, rows, currentWeek, dayId, submissionId, workoutSplit) {
             const usableRows = rows.filter(row => row.weight > 0 && row.reps > 0);
             const bestWeight = usableRows.reduce((best, row) => Math.max(best, row.weight), 0);
             const bestReps = usableRows.reduce((best, row) => Math.max(best, row.reps), 0);
@@ -8891,7 +8928,7 @@
                 estimatedOneRm,
                 volume,
                 summary: summarizeReplacementRows(usableRows),
-                split: oneRms.activeSplit,
+                split: workoutSplit,
                 week: currentWeek,
                 day: dayId,
                 submissionId
@@ -8917,7 +8954,9 @@
             }
             if (isFinishingWorkout) return;
             const isFreeWorkout = activeWorkoutMode === "free";
-            const currentSplitStr = String(oneRms.activeSplit);
+            const workoutSplit = isFreeWorkout
+                ? 0 : (parseInt(activeWorkoutSplit, 10) || oneRms.activeSplit);
+            const currentSplitStr = String(workoutSplit);
             const activeRoutine = routineData[currentSplitStr];
             if (!activeRoutine && !isFreeWorkout) return;
 
@@ -8935,8 +8974,8 @@
 
             const logs = [];
             const replacements = [];
-            const currentWeek = isFreeWorkout ? 0 : getActiveWeekNum();
-            const workoutSplit = isFreeWorkout ? 0 : oneRms.activeSplit;
+            const currentWeek = isFreeWorkout
+                ? 0 : (parseInt(activeWorkoutWeek, 10) || getProgramPosition(workoutSplit).week);
             const workoutDay = isFreeWorkout ? "Free Workout" : dayObj.id;
             const submissionId = activeWorkoutSubmissionId || generateSubmissionId();
             activeWorkoutSubmissionId = submissionId;
@@ -9000,7 +9039,9 @@
                 }
 
                 if (!isFreeWorkout && ex.replacementApplied && ex.originalExercise && ex.originalExercise !== ex.name) {
-                    replacements.push(buildReplacementHistoryPayload(ex, exerciseRows, currentWeek, dayObj.id, submissionId));
+                    replacements.push(buildReplacementHistoryPayload(
+                        ex, exerciseRows, currentWeek, dayObj.id, submissionId, workoutSplit
+                    ));
                 }
             });
 
@@ -9030,9 +9071,8 @@
             if (!isFreeWorkout) {
                 payload.progressionChoices = collectProgressionChoices(dayObj);
                 if (parseInt(workoutSplit, 10) === 2) {
-                    const progress = getRoutineProgress(2);
-                    payload.routineVersion = String(activeWorkoutRoutineVersion || progress.version || "ver.1");
-                    payload.cycleId = String(activeWorkoutCycleId || progress.activeCycleId || "");
+                    payload.routineVersion = String(activeWorkoutRoutineVersion || "");
+                    payload.cycleId = String(activeWorkoutCycleId || "");
                 }
             }
 
