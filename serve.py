@@ -193,6 +193,42 @@ def parse_iso_dt(value):
         return None
 
 
+def canonical_session_started_at(value, fallback=""):
+    parsed = parse_iso_dt(value) or parse_iso_dt(fallback)
+    return parsed.isoformat(timespec="milliseconds") if parsed else now_iso()
+
+
+def session_started_timestamp(log):
+    parsed = parse_iso_dt((log or {}).get("sessionStartedAt") or (log or {}).get("startedAt"))
+    return parsed.timestamp() if parsed else None
+
+
+def session_order_key(log, fallback_index=0):
+    started = session_started_timestamp(log)
+    return (
+        str((log or {}).get("date") or ""),
+        1 if started is not None else 0,
+        started if started is not None else 0.0,
+        as_int((log or {}).get("week"), 1),
+        day_number((log or {}).get("day")),
+        fallback_index,
+    )
+
+
+def attach_submission_metadata(logs, submissions):
+    by_id = {
+        str(item.get("id") or "").strip(): item
+        for item in submissions or []
+        if isinstance(item, dict) and str(item.get("id") or "").strip()
+    }
+    for log in logs or []:
+        submission = by_id.get(str(log.get("submissionId") or "").strip())
+        started_at = (submission or {}).get("startedAt") or (submission or {}).get("createdAt")
+        if parse_iso_dt(started_at):
+            log["sessionStartedAt"] = canonical_session_started_at(started_at)
+    return logs
+
+
 def hash_password(password, salt_hex=None, iterations=AUTH_PASSWORD_ITERATIONS):
     salt_hex = salt_hex or secrets.token_hex(16)
     digest = hashlib.pbkdf2_hmac(
@@ -1133,17 +1169,31 @@ class GoogleSheetsStore:
         worksheet.append_rows(rows, value_input_option="RAW")
         return True
 
-    def load_submission_ids(self, username="", user_id=""):
+    def load_submissions(self, username="", user_id=""):
         actor = self.sheet_actor(username, user_id)
         self.ensure_user_tabs(actor, user_id)
         worksheet = self.worksheet(self.SUBMISSIONS_TAB, rows=500, cols=8)
         rows = worksheet.get("A2:H") or []
-        ids = {
-            str(row[0]).strip()
-            for row in rows
-            if row and str(row[0]).strip() and len(row) > 1 and normalize_username(row[1]) == actor
-        }
-        return ids
+        submissions = []
+        for row in rows:
+            row = [str(value).strip() for value in row] + [""] * 8
+            if not row[0] or normalize_username(row[1]) != actor:
+                continue
+            submissions.append({
+                "id": row[0],
+                "username": actor,
+                "date": row[2],
+                "split": sheet_int(row[3]),
+                "week": sheet_int(row[4], 1),
+                "day": row[5],
+                "logCount": sheet_int(row[6]),
+                "createdAt": row[7],
+                "startedAt": row[7],
+            })
+        return submissions
+
+    def load_submission_ids(self, username="", user_id=""):
+        return {item["id"] for item in self.load_submissions(username, user_id)}
 
     def append_submission(self, submission, username="", user_id=""):
         submission_id = str(submission.get("id") or "").strip()
@@ -1679,7 +1729,8 @@ def sheet_has_submission(submission_id, username="", user_id=""):
     return False
 
 
-def make_submission_record(submission_id, date, split, week, day_id, log_count):
+def make_submission_record(submission_id, date, split, week, day_id, log_count, started_at=""):
+    session_started_at = canonical_session_started_at(started_at)
     return {
         "id": str(submission_id or "").strip(),
         "date": date,
@@ -1687,7 +1738,8 @@ def make_submission_record(submission_id, date, split, week, day_id, log_count):
         "week": week,
         "day": day_id,
         "logCount": log_count,
-        "createdAt": now_iso(),
+        "createdAt": session_started_at,
+        "startedAt": session_started_at,
     }
 
 
@@ -1807,7 +1859,8 @@ def load_state(force_refresh=False, username="", user_id=""):
         except Exception as exc:
             print(f"[warn] failed to load replacement history from Google Sheets, using local file state: {exc}")
         try:
-            state["submissions"] = list(store.load_submission_ids(username, user_id))
+            state["submissions"] = store.load_submissions(username, user_id)
+            attach_submission_metadata(state["logs"], state["submissions"])
         except Exception as exc:
             print(f"[warn] failed to load workout submission markers from Google Sheets, using local file state: {exc}")
         try:
@@ -2224,12 +2277,7 @@ def split_log_count(state, split):
 
 def routine_log_order(item):
     index, log = item
-    return (
-        str(log.get("date") or ""),
-        as_int(log.get("week"), 1),
-        day_number(log.get("day")),
-        index,
-    )
+    return session_order_key(log, index)
 
 
 def split_logs_since_baseline(state, split, baseline):
@@ -2642,7 +2690,8 @@ def latest_exercise_logs(logs, split, exercise_name, day_id=None):
         last_key, last_set = key, set_no
     if not sessions:
         return []
-    return max(enumerate(sessions), key=lambda item: (item[1][0]["date"], item[0]))[1]
+    return max(enumerate(sessions),
+               key=lambda item: session_order_key(item[1][0], item[0]))[1]
 
 
 def log_checked(log):
@@ -3513,7 +3562,8 @@ def finish_with_progression_choices(body, state, logs, replacements, definitions
             log["status"] = "SUCCESS" if ok else "FAIL"
         first = logs[0]
         submission = make_submission_record(submission_id, first["date"], first["split"],
-                                            first["week"], first["day"], len(logs))
+                                            first["week"], first["day"], len(logs),
+                                            first.get("sessionStartedAt"))
         store = sheets_store()
         if not store.connected:
             return jsonify({"error": "새 기준을 저장하려면 Google Sheets 연결이 필요합니다.", "retryable": True}), 503
@@ -3555,6 +3605,7 @@ def workout_finish():
     day_id = body.get("day") or "Day 1"
     submission_id = str(body.get("submissionId") or "").strip()
     date = normalize_workout_date(body.get("date"))
+    session_started_at = canonical_session_started_at(body.get("startedAt"))
     routine_started_at = time.perf_counter()
     active_progress = load_routine_progress(username, user_id)
     progress_entry = active_progress.get(str(split), {})
@@ -3581,7 +3632,10 @@ def workout_finish():
                         "retryable": False}), 400
     for log in logs:
         log["date"] = date
+        log["sessionStartedAt"] = session_started_at
     replacements = normalize_replacements(body.get("replacements", []), split, week, day_id, date, submission_id, username, user_id)
+    for replacement in replacements:
+        replacement["createdAt"] = session_started_at
 
     if body.get("progressionChoices") is not None and split != 0:
         return finish_with_progression_choices(body, state, logs, replacements, exercise_defs,
@@ -3601,7 +3655,9 @@ def workout_finish():
             append_workout_replacements_to_sheet(missing_replacements, username, user_id)
             state["replacements"] = merge_replacements(state.get("replacements", []), missing_replacements)
         if submission_id and not state_has_submission(state, submission_id):
-            submission = make_submission_record(submission_id, date, split, week, day_id, len(logs))
+            submission = make_submission_record(
+                submission_id, date, split, week, day_id, len(logs), session_started_at
+            )
             remember_submission(state, submission)
             append_workout_submission_to_sheet(submission, username, user_id)
         if missing_replacements or submission_id:
@@ -3651,7 +3707,9 @@ def workout_finish():
     state["replacements"] = merge_replacements(state.get("replacements", []), replacements)
     submission_sheet_ms = 0
     if submission_id:
-        submission = make_submission_record(submission_id, date, split, week, day_id, len(logs))
+        submission = make_submission_record(
+            submission_id, date, split, week, day_id, len(logs), session_started_at
+        )
         remember_submission(state, submission)
         submission_started_at = time.perf_counter()
         append_workout_submission_to_sheet(submission, username, user_id)

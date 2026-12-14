@@ -4,6 +4,7 @@ import json
 import math
 import re
 import unittest
+from datetime import datetime
 from progression_choices import session_choice, choice_succeeded, required_set_logs
 from pathlib import Path
 
@@ -14,11 +15,13 @@ FUNCTIONS = {"progression_session_succeeded", "uniform_performed_session", "as_f
              "get_increment", "is_assisted_machine_exercise", "weight_meets_target",
              "progression_target_weight", "latest_exercise_logs", "log_checked",
              "set_succeeded", "log_performed", "next_progression_sets", "apply_progression", "normalize_logs", "duplicate_exercise_sets", "workout_sessions_from_logs", "routine_exercise_lookup", "workout_exercise_lookup",
-             "day_number", "routine_log_order", "split_logs_since_baseline", "routine_position_for_split", "normalize_split_key", "evaluate_and_update", "format_weight",
+             "day_number", "parse_iso_dt", "canonical_session_started_at",
+             "session_started_timestamp", "session_order_key",
+             "attach_submission_metadata", "routine_log_order", "split_logs_since_baseline", "routine_position_for_split", "normalize_split_key", "evaluate_and_update", "format_weight",
              "default_routine_progress_entry", "normalize_version_cycles", "legacy_cycle_id",
              "normalize_routine_progress_entry", "annotate_two_day_log_cycles", "progression_logs_for_entry"}
 DEFS = json.loads((ROOT / "data/exercise_definitions.json").read_text(encoding="utf-8-sig"))
-NS = {"copy": copy, "math": math, "re": re,
+NS = {"copy": copy, "math": math, "re": re, "datetime": datetime,
       "session_choice": session_choice, "choice_succeeded": choice_succeeded,
       "required_set_logs": required_set_logs, "json": json,
       "ASSISTED_MACHINE_EXERCISES": {"머신 딥스", "머신 풀업"},
@@ -268,6 +271,22 @@ class ProgressionTests(unittest.TestCase):
             self.assertEqual(len(latest), 3)
             self.assertTrue(all(log["status"] == "SUCCESS" for log in latest))
             self.assertEqual(NS["next_progression_sets"](self.ex, latest, self.gym)[0]["reps"], 12)
+
+    def test_delayed_same_day_save_uses_actual_session_start(self):
+        older = [{**log, "submissionId": "older", "status": "FAIL", "reps": 10}
+                 for log in self.logs]
+        newer = [{**log, "submissionId": "newer", "status": "SUCCESS", "reps": 11}
+                 for log in self.logs]
+        logs = newer + older
+        NS["attach_submission_metadata"](logs, [
+            {"id": "older", "startedAt": "2026-09-16T09:00:00+09:00"},
+            {"id": "newer", "startedAt": "2026-09-16T18:00:00+09:00"},
+        ])
+        latest = NS["latest_exercise_logs"](logs, 2, self.ex["name"], "Day 2")
+        self.assertTrue(all(log["submissionId"] == "newer" for log in latest))
+        self.assertEqual(NS["next_progression_sets"](self.ex, latest, self.gym)[0]["reps"], 12)
+        ordered = sorted(enumerate(logs), key=NS["routine_log_order"])
+        self.assertEqual([item[1]["submissionId"] for item in ordered[:3]], ["older"] * 3)
 
     def test_replacement_save_uses_current_slot_not_another_day(self):
         routines = {"2": [

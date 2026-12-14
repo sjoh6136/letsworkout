@@ -16,7 +16,8 @@ SOURCE = ast.parse((ROOT / "serve.py").read_text(encoding="utf-8-sig"))
 store_class = next(n for n in SOURCE.body if isinstance(n, ast.ClassDef) and n.name == "GoogleSheetsStore")
 selected = [n for n in store_class.body if isinstance(n, ast.Assign) or
             isinstance(n, ast.FunctionDef) and n.name in {"worksheet", "ensure_shared_workout_tabs", "ensure_user_tabs", "sheet_actor",
-                                                          "replace_actor_rows", "parse_log_row", "load_replacements"}]
+                                                          "replace_actor_rows", "parse_log_row", "load_replacements",
+                                                          "load_submissions", "load_submission_ids"}]
 namespace = {"normalize_username": lambda name: str(name).lower(),
              "as_int": lambda value, default=0: int(value) if str(value).strip() else default,
              "sheet_int": lambda value, default=0: int(value) if str(value).strip() else default,
@@ -137,6 +138,21 @@ class SavePathsTests(unittest.TestCase):
         store.worksheet = lambda *args, **kwargs: types.SimpleNamespace(get=lambda *args: replacement_rows)
         loaded = store.load_replacements("alice", "user_alice")
         self.assertEqual([item["submissionId"] for item in loaded], ["s1", "s3"])
+
+    def test_submission_metadata_preserves_session_start_without_log_columns(self):
+        rows = [
+            ["older", "alice", "2026-12-14", "2", "1", "Day 1", "3",
+             "2026-12-14T09:00:00+09:00"],
+            ["newer", "bob", "2026-12-14", "2", "1", "Day 1", "3",
+             "2026-12-14T18:00:00+09:00"],
+        ]
+        store = namespace["Store"]()
+        store.ensure_user_tabs = lambda *args: None
+        store.worksheet = lambda *args, **kwargs: types.SimpleNamespace(get=lambda *args: rows)
+        submissions = store.load_submissions("alice")
+        self.assertEqual(len(submissions), 1)
+        self.assertEqual(submissions[0]["startedAt"], "2026-12-14T09:00:00+09:00")
+        self.assertEqual(store.load_submission_ids("alice"), {"older"})
 
     def test_routine_progress_requires_authoritative_sheet_write(self):
         error_node = next(n for n in SOURCE.body if isinstance(n, ast.ClassDef)

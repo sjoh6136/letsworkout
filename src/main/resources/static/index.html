@@ -8066,7 +8066,19 @@
                 lastSet = setNo;
             });
             return sessions.map((logs, index) => ({ logs, index }))
-                .sort((a, b) => String(b.logs[0].date).localeCompare(String(a.logs[0].date)) || b.index - a.index)
+                .sort((a, b) => {
+                    const dateOrder = String(b.logs[0].date).localeCompare(String(a.logs[0].date));
+                    if (dateOrder) return dateOrder;
+                    const aStarted = Date.parse(a.logs[0].sessionStartedAt || "");
+                    const bStarted = Date.parse(b.logs[0].sessionStartedAt || "");
+                    if (Number.isFinite(aStarted) && Number.isFinite(bStarted) && aStarted !== bStarted) {
+                        return bStarted - aStarted;
+                    }
+                    if (Number.isFinite(aStarted) !== Number.isFinite(bStarted)) {
+                        return Number.isFinite(bStarted) ? 1 : -1;
+                    }
+                    return b.index - a.index;
+                })
                 .map(session => session.logs);
         }
 
@@ -9062,6 +9074,7 @@
             const payload = {
                 submissionId,
                 date: getLocalDateString(new Date(activeWorkoutDraftCreatedAt || Date.now())),
+                startedAt: new Date(activeWorkoutDraftCreatedAt || Date.now()).toISOString(),
                 split: workoutSplit,
                 week: currentWeek,
                 day: workoutDay,

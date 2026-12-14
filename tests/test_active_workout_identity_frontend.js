@@ -23,7 +23,7 @@ const ctx = {
     activeWorkoutSplit: 2, activeWorkoutWeek: 7, activeWorkoutProgramDay: 3,
     activeWorkoutRoutineVersion: 'ver.1', activeWorkoutCycleId: 'cycle-start',
     activeWorkoutDay: day, currentDayId: day.id, activeWorkoutSubmissionId: null,
-    activeWorkoutDraftCreatedAt: Date.now(), oneRms: {activeSplit: 5},
+    activeWorkoutDraftCreatedAt: Date.parse('2026-12-13T01:02:03.000Z'), oneRms: {activeSplit: 5},
     routineData: {'2': [day]},
     FINISH_ACTIVE_RETRY_ATTEMPTS: 1, activeFinishPendingSubmissionId: null,
     document: {
@@ -74,6 +74,7 @@ vm.runInContext(html.slice(finishStart, finishEnd), ctx);
     for (const payload of [queued, submitted]) {
         assert.equal(payload.split, 2);
         assert.equal(payload.week, 7);
+        assert.equal(payload.startedAt, '2026-12-13T01:02:03.000Z');
         assert.equal(payload.routineVersion, 'ver.1');
         assert.equal(payload.cycleId, 'cycle-start');
         assert(payload.logs.every(log => log.split === 2 && log.week === 7));

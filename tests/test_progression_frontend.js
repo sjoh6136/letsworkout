@@ -243,6 +243,13 @@ for (const useIds of [true, false]) {
     assert.equal(ctx.groupExerciseLogsBySession(log.exercise).length,2);
     assert.equal(ctx.buildReplacementExercise(log.exercise,hip).targetReps,13);
 }
+ctx.completedLogs = [
+    ...[1,2,3].map(setNo => ({...log,setNo,submissionId:'newer',status:'SUCCESS',
+        sessionStartedAt:'2026-10-06T18:00:00+09:00'})),
+    ...[1,2,3].map(setNo => ({...log,setNo,submissionId:'older',status:'FAIL',
+        sessionStartedAt:'2026-10-06T09:00:00+09:00'}))
+];
+assert.equal(ctx.latestExerciseSessionLogs(log.exercise,'Day 3')[0].submissionId,'newer');
 ctx.completedLogs = [];
 const replacement = ctx.buildReplacementExercise('머신 로우', {name:'바벨 로우',targetWeight:100,sets:3,repsRange:'8-10',rpeTarget:8});
 assert.equal(replacement.targetWeight,0);

@@ -189,6 +189,7 @@ class ChoicesTests(unittest.TestCase):
         store.connected = True
         ns = dict(NS)
         ns.update(time=time, jsonify=lambda value: value, now_iso=lambda: "now",
+                  canonical_session_started_at=lambda value, fallback="": value or fallback or "now",
                   validate_choices=validate_choices, atomic_save=atomic_save,
                   sheets_store=lambda: store, sheets_connected=lambda: True,
                   target_muscle=lambda name: "팔", save_state=lambda *args, **kwargs: None,
