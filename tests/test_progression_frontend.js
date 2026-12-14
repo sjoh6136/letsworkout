@@ -27,7 +27,8 @@ const ctx = {
     getRoutineProgress: () => ({version:'ver.1',nextVersion:'ver.2',baselineLogCount:0}),
     formatPreviousCell: () => '-', formatIntensityCell: () => '-',
     setSwipeDeleteState: () => {}, bindSetSwipeDelete: () => {},
-    oneRms: { activeSplit: 2 }, routineData: {}, currentDayId: "Day 3", activeWorkoutMode: "routine",
+    oneRms: { activeSplit: 2 }, routineData: {}, replacementLogs: [], currentDayId: "Day 3", activeWorkoutMode: "routine",
+    activeWorkoutSplit: 2, activeWorkoutRoutineVersion: '', activeWorkoutCycleId: '',
     activeWorkoutDay: { exercises: [{ sets: 3 }] },
     calculateVolume: () => {}, recordProgressionEdit: () => {},
     document: {
@@ -206,6 +207,7 @@ assert.equal(ctx.buildReplacementExercise(pull.name,pull).targetReps,6);
 
 // Exercise isolation tests use the real lookup functions, replacing the earlier stubs.
 for (const name of ['findExerciseTemplate', 'exerciseSessions', 'latestExerciseSessionLogs',
+                    'replacementSessionSlotMatch', 'latestReplacementSlotSessionLogs',
                     'exerciseAlreadyInSession', 'groupExerciseLogsBySession']) {
     const start = html.indexOf(`        function ${name}(`);
     const end = html.indexOf('\n        }', start);
@@ -250,7 +252,38 @@ ctx.completedLogs = [
         sessionStartedAt:'2026-10-06T09:00:00+09:00'}))
 ];
 assert.equal(ctx.latestExerciseSessionLogs(log.exercise,'Day 3')[0].submissionId,'newer');
+const slotExercise='슬롯 교체 운동';
+const slotDate='2026-10-07';
+const slotChoice=(reps)=>({mode:'on',weight:20,reps,requiredSets:3,rpeTarget:8});
+const slotSession=(submissionId,reps,startedAt,cycleId='cycle-current')=>[1,2,3].map(setNo=>({exercise:slotExercise,
+    split:2,day:'Day 3',date:slotDate,week:1,setNo,weight:20,reps,targetWeight:20,targetReps:reps,
+    rpe:8,status:'SUCCESS',completed:true,submissionId,sessionStartedAt:startedAt,
+    routineVersion:'ver.1',cycleId,progressionChoice:slotChoice(reps)}));
+ctx.activeWorkoutRoutineVersion='ver.1';
+ctx.activeWorkoutCycleId='cycle-current';
+ctx.completedLogs=[...slotSession('slot-b',10,'2026-10-07T18:00:00+09:00'),
+    ...slotSession('slot-a',6,'2026-10-07T09:00:00+09:00'),
+    ...slotSession('slot-a-old-cycle',10,'2026-10-07T20:00:00+09:00','cycle-old')];
+ctx.replacementLogs=[
+    {split:2,day:'Day 3',date:slotDate,week:1,exercise:slotExercise,originalExercise:'원래 A',submissionId:'slot-a'},
+    {split:2,day:'Day 3',date:slotDate,week:1,exercise:slotExercise,originalExercise:'원래 B',submissionId:'slot-b'},
+    {split:2,day:'Day 3',date:slotDate,week:1,exercise:slotExercise,originalExercise:'원래 A',submissionId:'slot-a-old-cycle'}
+];
+const slotA=ctx.buildReplacementExercise(slotExercise,{name:'원래 A',sets:3,repsRange:'8-10',rpeTarget:8},'원래 A');
+const slotB=ctx.buildReplacementExercise(slotExercise,{name:'원래 B',sets:3,repsRange:'10-12',rpeTarget:8},'원래 B');
+assert.equal(slotA.targetReps,8);
+assert.equal(slotB.targetReps,11);
+ctx.completedLogs=slotSession('',6,'2026-10-07T09:00:00+09:00');
+ctx.replacementLogs=[
+    {split:2,day:'Day 3',date:slotDate,week:1,exercise:slotExercise,originalExercise:'원래 A',submissionId:''},
+    {split:2,day:'Day 3',date:slotDate,week:1,exercise:slotExercise,originalExercise:'원래 B',submissionId:''}
+];
+const ambiguousSlot=ctx.buildReplacementExercise(slotExercise,{name:'원래 A',sets:3,repsRange:'8-10',rpeTarget:8},'원래 A');
+assert.equal(ambiguousSlot.progressionWarning,'교체 슬롯 기준 연결 확인 필요');
+ctx.activeWorkoutRoutineVersion='';
+ctx.activeWorkoutCycleId='';
 ctx.completedLogs = [];
+ctx.replacementLogs = [];
 const replacement = ctx.buildReplacementExercise('머신 로우', {name:'바벨 로우',targetWeight:100,sets:3,repsRange:'8-10',rpeTarget:8});
 assert.equal(replacement.targetWeight,0);
 assert.equal(replacement.repsRange,'8-10');

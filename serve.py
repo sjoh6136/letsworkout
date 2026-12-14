@@ -2603,9 +2603,11 @@ def next_progression_sets(ex, previous, gym):
     choice = session_choice(previous)
     if choice:
         weight = choice["weight"]
-        reps = clamp_target_reps(choice["reps"], min_reps, max_reps)
+        choice_reps = as_int(choice["reps"])
+        range_adjusted = choice_reps < min_reps or choice_reps > max_reps
+        reps = clamp_target_reps(choice_reps, min_reps, max_reps)
         succeeded = choice_succeeded(choice, previous, weight_meets_target)
-        if succeeded:
+        if succeeded and not range_adjusted:
             if reps < max_reps:
                 reps += 1
             else:

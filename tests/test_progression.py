@@ -299,6 +299,15 @@ class ProgressionTests(unittest.TestCase):
         saved = NS["normalize_logs"]([raw], 2, 1, "Day 3", defs)[0]
         self.assertEqual((saved["targetReps"], saved["status"]), (6, "SUCCESS"))
 
+    def test_choice_range_adjustment_does_not_increment_twice(self):
+        ex = {"name": "교체 운동", "sets": 3, "repsRange": "8-10", "rpeTarget": 8}
+        choice = {"mode": "on", "weight": 20, "reps": 6, "requiredSets": 3, "rpeTarget": 8}
+        logs = [{"exercise": ex["name"], "setNo": set_no, "weight": 20, "reps": 6,
+                 "rpe": 8, "completed": True, "progressionChoice": choice}
+                for set_no in (1, 2, 3)]
+        result = NS["next_progression_sets"](ex, logs, self.gym)
+        self.assertEqual([item["reps"] for item in result], [8, 8, 8])
+
     def test_duplicate_exercises_rejected_but_distinct_names_allowed(self):
         check = NS["duplicate_exercise_sets"]
         self.assertFalse(check(self.logs))

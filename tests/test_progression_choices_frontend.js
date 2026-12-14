@@ -47,6 +47,12 @@ logs[2].reps=6;
 assert.equal(ctx.nextChoiceTarget(ex,logs).reps,11);
 logs[2].reps=11; logs[2].rpe=9;
 assert.equal(ctx.nextChoiceTarget(ex,logs).reps,11);
+const oldRangeChoice={...choice,reps:6};
+const oldRangeLogs=[1,2,3].map(setNo=>({setNo,weight:8,reps:6,rpe:8,completed:true,
+    progressionChoice:oldRangeChoice}));
+const adjustedRange=ctx.nextChoiceTarget({...ex,repsRange:'8-10'},oldRangeLogs);
+assert.equal(adjustedRange.reps,8);
+assert.equal(adjustedRange.success,false);
 const lungeEx={name:'덤벨 워킹 런지',sets:3,repsRange:'10-12',rpeTarget:8};
 const lungeChoice={mode:'off',weight:26,reps:10,originalWeight:26,originalReps:10,
     requiredSets:3,rpeTarget:8};

@@ -39,6 +39,19 @@ assert.deepEqual(Array.from(ctx.buildExerciseHistoryPoints('레그 컬','Day 1')
 assert.equal(ctx.buildExerciseHistoryPoints('레그 컬','Day 3')[0].weight,50);
 assert.equal(ctx.calculateExerciseRecords('레그 컬','Day 1').bestWeight,'35kg');
 assert.equal(ctx.calculateExerciseRecords('싱글 레그 레그 컬','Day 1').bestWeight,'15kg');
+ctx.completedLogs=[
+    ...make('교체 운동','Day 3',20,8).map(log=>({...log,submissionId:'replace-a'})),
+    ...make('교체 운동','Day 3',40,8).map(log=>({...log,submissionId:'replace-b'}))
+];
+ctx.replacementLogs=[
+    {date:'2026-10-01',split:2,week:1,day:'Day 3',originalExercise:'원래 A',exercise:'교체 운동',
+        submissionId:'replace-a',bestWeight:1,bestReps:1,summary:'legacy'},
+    {date:'2026-10-01',split:2,week:1,day:'Day 3',originalExercise:'원래 B',exercise:'교체 운동',
+        submissionId:'replace-b',bestWeight:2,bestReps:2,summary:'legacy'}
+];
+const replacementGroup=ctx.groupReplacementLogsByOriginal('원래 A','Day 3')[0];
+assert.equal(replacementGroup.bestWeight,20);
+assert(replacementGroup.summary.includes('20kg'));
 const performed = make('검증 종목','Day 1',30,8)[0];
 const unchecked = {...performed,setNo:2,weight:100,reps:12,rpe:0,status:'FAIL'};
 ctx.completedLogs=[performed,unchecked];
