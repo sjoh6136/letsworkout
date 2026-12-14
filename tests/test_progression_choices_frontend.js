@@ -10,12 +10,14 @@ const ctx = {console, activeWorkoutMode:'routine', getActiveWorkoutDayObj:()=>({
     formatKg:String,scheduleActiveWorkoutDraftSave:()=>saved++,isAssistedMachineExercise:n=>n==='머신 풀업',
     ensureExerciseBaseSets:ex=>parseInt(ex.baseSets||ex.sets)||3,
     exerciseWeightMeetsTargetFrontend:(n,w,t)=>n==='머신 풀업'?w<=t:w>=t,
-    getProgressedWeightFrontend:(n,w)=>n==='머신 풀업'?Math.max(0,w-5):w+2.5};
+    getProgressedWeightFrontend:(n,w)=>n==='머신 풀업'?Math.max(0,w-5):w+2.5,
+    startRestTimerForExercise:()=>{},calculateVolume:()=>{}};
 vm.createContext(ctx);
 for(const name of ['originalProgressionBasis','paintProgressionChoice','progressionSetNumber',
-    'isBaseProgressionSet','recordProgressionEdit','propagateSetValueToFutureUncheckedRows','handleSetValueInput',
+    'isBaseProgressionSet','hasCheckedBaseProgressionSet','refreshProgressionChoiceLock',
+    'recordProgressionEdit','propagateSetValueToFutureUncheckedRows','handleSetValueInput',
     'reconcileUnlockedProgressionChoice','syncProgressionChoicesFromDom','toggleProgressionChoice',
-    'editProgressionBasis','collectProgressionChoices','baseProgressionLogs','nextChoiceTarget']){
+    'editProgressionBasis','collectProgressionChoices','baseProgressionLogs','nextChoiceTarget','toggleSet']){
     const start=html.indexOf(`        function ${name}(`);
     assert(start>=0,name);
     vm.runInContext(html.slice(start,html.indexOf('\n        }',start)+10),ctx);
@@ -155,3 +157,50 @@ assert.equal(ctx.baseProgressionLogs([{setNo:1},{setNo:2},{setNo:2},{setNo:3}],3
 assert(html.includes('ex?.progressionSelection && isBaseProgressionSet(ex, setNo)'));
 assert(html.includes('syncProgressionChoicesFromDom();'));
 console.log('base-set isolation and reps input draft synchronization: PASS');
+
+// A base-set check creates only an automatic lock. Removing the final check unlocks and follows input again.
+ctx.activeWorkoutMode='routine';
+ex={name:'덤벨 컬',sets:3,repsRange:'8-12',rpeTarget:8,targetWeight:30,targetReps:10};
+const checkedBaseSets=new Set();
+const lockValues={weight:30,reps:11};
+const lockButtons=[1,2,3,4].map(()=>({classList:{add:()=>{},remove:()=>{}},setAttribute:()=>{}}));
+const lockRows=[1,2,3,4].map(n=>({id:`row-0-${n}`,dataset:{},
+    classList:{contains:flag=>flag==='checked'&&checkedBaseSets.has(n),add:flag=>{if(flag==='checked')checkedBaseSets.add(n);},
+        remove:flag=>{if(flag==='checked')checkedBaseSets.delete(n);}},
+    querySelector:s=>s==='.check-btn'?lockButtons[n-1]:{value:String(s==='.weight-input'?lockValues.weight:lockValues.reps)}}));
+ctx.document.getElementById=id=>id.startsWith('row-0-')?lockRows[Number(id.split('-').pop())-1]:element;
+ctx.document.querySelector=selector=>selector==='#ex-0 .set-swipe-wrap .set-row'?lockRows[0]:null;
+ctx.recordProgressionEdit(0,'reps',{value:'11'},lockRows[0],1);
+assert.equal(ex.progressionSelection.locked,false);
+ctx.toggleSet(0,1);
+assert.equal(ex.progressionSelection.locked,true);
+ctx.toggleSet(0,1);
+assert.equal(ex.progressionSelection.locked,false);
+lockValues.reps=12;
+ctx.recordProgressionEdit(0,'reps',{value:'12'},lockRows[0],1);
+assert.equal(ex.progressionSelection.reps,12);
+
+// One remaining base set keeps the automatic lock; an added set never does.
+ctx.toggleSet(0,1);ctx.toggleSet(0,2);ctx.toggleSet(0,1);
+assert.equal(ex.progressionSelection.locked,true);
+ctx.toggleSet(0,2);ctx.toggleSet(0,4);
+ctx.refreshProgressionChoiceLock(0);
+assert.equal(ex.progressionSelection.locked,false);
+
+// Manual ON/OFF or basis choice remains locked after every base check is removed.
+ctx.toggleProgressionChoice(0);
+assert.equal(ex.progressionSelection.manualLocked,true);
+ctx.toggleSet(0,1);ctx.toggleSet(0,1);
+assert.equal(ex.progressionSelection.locked,true);
+lockValues.reps=8;
+ctx.recordProgressionEdit(0,'reps',{value:'8'},lockRows[0],1);
+assert.equal(ex.progressionSelection.reps,12);
+
+// Legacy/restored automatic locks are recalculated from the restored base rows.
+checkedBaseSets.clear();
+ex.progressionSelection={originalWeight:30,originalReps:10,weight:30,reps:11,mode:'on',locked:true,sourceSetNo:1};
+lockValues.reps=11;
+ctx.syncProgressionChoicesFromDom();
+assert.equal(ex.progressionSelection.locked,false);
+assert.equal(ex.progressionSelection.reps,11);
+console.log('automatic check lock, manual lock, extra-set isolation, and draft restore: PASS');
