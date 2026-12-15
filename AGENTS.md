@@ -158,6 +158,10 @@ Current increment policy:
 
 - compound / large-muscle movements: `+5kg`
 - isolation / small-muscle movements: `+2.5kg`
+- Resolve `muscleClass` first, then apply the exact exercise's `equipmentType` and `loadType` from `equipment_profiles`.
+- Dumbbell movements override the muscle-class increment and advance by exactly one configured gym dumbbell interval.
+- Barbell movements keep the muscle-class base increment, then move to the smallest loadable total using the configured bar weight and paired minimum plates. EZ bars use paired plates without the straight-bar minimum.
+- Do not infer registered exercises from name fragments. Name heuristics are only a fallback for unregistered/free-workout exercises.
 - Assisted machine movements `머신 딥스` and `머신 풀업` use assistance weight, so progressive overload decreases target weight by the exercise increment instead of increasing it. A set succeeds when actual assistance weight is less than or equal to the target assistance weight.
 
 The increment comes from exercise classification, so exact exercise naming matters.

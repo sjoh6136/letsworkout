@@ -3,7 +3,7 @@ const vm = require('vm');
 const assert = require('assert');
 const path = require('path');
 const html = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/index.html'), 'utf8');
-const names = ['normalizedVersionCycles', 'cycleForSplitLog', 'baseProgressionLogs', 'nextChoiceTarget', 'isBodyweightExercise', 'uniformPerformedSession', 'getTargetWeightForExercise', 'normalizeExerciseText', 'isDumbbellExerciseName',
+const names = ['normalizedVersionCycles', 'cycleForSplitLog', 'baseProgressionLogs', 'nextChoiceTarget', 'isBodyweightExercise', 'uniformPerformedSession', 'getTargetWeightForExercise', 'normalizeExerciseText', 'getExerciseEquipmentProfile', 'isDumbbellExerciseName',
     'isBarbellExerciseName', 'getExerciseIncrementFrontend', 'isAssistedMachineExercise',
     'exerciseWeightMeetsTargetFrontend', 'getProgressedWeightFrontend', 'setSucceededFrontend',
     'logSucceededFrontend', 'parseRepsRangeFrontend', 'clampTargetRepsFrontend',
@@ -73,7 +73,7 @@ for (const field of ['weight', 'reps']) {
     assert.equal(rows['row-0-3'].dataset.targetWeight, 9);
     assert.equal(rows['row-0-3'].dataset.targetReps, 11);
 }
-assert.equal(ctx.getProgressedWeightFrontend(ex.name, 9), 11.5);
+assert.equal(ctx.getProgressedWeightFrontend(ex.name, 9), 10);
 assert.equal(ctx.getProgressedWeightFrontend('플랫 바벨 벤치프레스', 100), 110);
 assert.equal(ctx.getProgressedWeightFrontend('머신 풀업', 40), 35);
 const copied = ctx.createSetRow(result, 0, 4, { weight: 7.5, reps: 10, rpe: 9,
@@ -148,7 +148,7 @@ assert.equal(result.targetWeight,27.5);
 assert.equal(result.targetReps,11);
 ctx.logs.forEach(log=>Object.assign(log,{reps:12,targetReps:12}));
 result = ctx.buildReplacementExercise(lunge.name,lunge);
-assert.equal(result.targetWeight,33.5);
+assert.equal(result.targetWeight,28);
 assert.equal(result.targetReps,10);
 for (const weight of [0,-1,NaN]) {
     Object.assign(ctx.logs[2],{weight,status:'FAIL'});
@@ -316,13 +316,28 @@ gym.availablePlates = [2.5, 5];
 assert.equal(ctx.isBarbellExerciseName('고블릿 스쿼트'), false);
 assert.equal(ctx.resolveEquipmentWeightFrontend('고블릿 스쿼트', 8), 8);
 assert.equal(ctx.resolveEquipmentWeightFrontend('고블릿 스쿼트', 24), 24);
-assert.equal(ctx.getProgressedWeightFrontend('고블릿 스쿼트', 20), 26);
+assert.equal(ctx.getProgressedWeightFrontend('고블릿 스쿼트', 20), 22);
+assert.equal(ctx.getProgressedWeightFrontend('덤벨 벤치프레스', 30), 32);
+assert.equal(ctx.getProgressedWeightFrontend('덤벨 컬', 10), 12);
+assert.equal(ctx.getProgressedWeightFrontend('덤벨 벤치프레스', 31), 32);
+assert.equal(ctx.getProgressedWeightFrontend('덤벨 벤치프레스', 32), 34);
+gym.availablePlates = [1.25, 2.5];
+assert.equal(ctx.getProgressedWeightFrontend('바벨 컬', 30), 32.5);
+gym.availablePlates = [2.5, 5];
+assert.equal(ctx.isBarbellExerciseName('스미스 벤치프레스'), false);
+assert.equal(ctx.isBarbellExerciseName('불가리안 스플릿 스쿼트'), false);
 gym.dumbbellInterval = 2.5;
+assert.equal(ctx.getProgressedWeightFrontend('덤벨 벤치프레스', 30), 32.5);
 assert.equal(ctx.resolveEquipmentWeightFrontend('해머 컬', 12), 12.5);
 for (const name of ['EZ바 컬', 'EZ바 스컬크러셔']) {
     assert.equal(ctx.getProgressedWeightFrontend(name, 20), 25);
     assert.equal(ctx.resolveEquipmentWeightFrontend(name, 10), 10);
 }
+gym.barbellWeight = 15;
+gym.availablePlates = [1.25];
+assert.equal(ctx.roundToStep(9, 2), 10);
+assert.equal(ctx.resolveEquipmentWeightFrontend('플랫 바벨 벤치프레스', 22.5), 22.5);
+assert.equal(ctx.getProgressedWeightFrontend('플랫 바벨 벤치프레스', 100), 105);
 ctx.activeWorkoutMode = 'routine';
 for (const name of ['체중 풀업', '체중 딥스', '친업']) {
     const bodyEx = {name, sets: 3, repsRange: '8-12', rpeTarget: 8};

@@ -14,7 +14,7 @@ const names = ['getRoutineProgress','getRoutineDayNumber','normalizedVersionCycl
     'buildHistoryPointFromGroup','buildExerciseHistoryPoints','formatHistoryDateLabel',
     'historyScopeValue','parseHistoryScope','chooseHistoryScopeValue','historyScopeLabel',
     'summarizeSessionLogs','setSucceededFrontend','exerciseWeightMeetsTargetFrontend',
-    'isAssistedMachineExercise','normalizeExerciseText','parseRepsRangeFrontend'];
+    'isAssistedMachineExercise','getExerciseEquipmentProfile','normalizeExerciseText','parseRepsRangeFrontend'];
 const source = names.map(name => {
     const start=html.indexOf(`        function ${name}(`);
     assert(start>=0,name);
@@ -23,6 +23,7 @@ const source = names.map(name => {
 }).join('\n');
 const elements = {'workout-save-state':{hidden:true}};
 const ctx = {oneRms:{activeSplit:2},activeWorkoutMode:'routine',completedLogs:[],replacementLogs:[],
+    exerciseDefinitions:JSON.parse(fs.readFileSync(path.join(__dirname,'../data/exercise_definitions.json'),'utf8')),
     routineProgress:{'2':{version:'ver.1',nextVersion:'ver.2',baselineLogCount:0}},
     twoDayProgram:{version:'ver.1',nextVersion:'ver.2',baselineLogCount:0},
     ASSISTED_MACHINE_EXERCISES:new Set(['머신 딥스','머신 풀업']),

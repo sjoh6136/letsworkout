@@ -3614,7 +3614,7 @@
         let oneRms = { squat: 150.0, bench: 100.0, deadlift: 160.0, ohp: 60.0, activeSplit: 5 };
         let sheetsConnected = false;
         let routineData = {}; // Keyed by split ("2", "3", "4", "5")
-        let exerciseDefinitions = { large_muscles: [], small_muscles: [], muscle_groups: {} };
+        let exerciseDefinitions = { large_muscles: [], small_muscles: [], muscle_groups: {}, equipment_profiles: {} };
         let routineProgress = {};
         let routineProgressLoaded = false;
         let pendingRoutineRestartSplit = null;
@@ -5774,7 +5774,8 @@
             return {
                 large_muscles: data.large_muscles || data.large || [],
                 small_muscles: data.small_muscles || data.small || [],
-                muscle_groups: data.muscle_groups || data.muscleGroups || {}
+                muscle_groups: data.muscle_groups || data.muscleGroups || {},
+                equipment_profiles: data.equipment_profiles || data.equipmentProfiles || {}
             };
         }
 
@@ -5876,7 +5877,7 @@
                 exerciseDefinitions = normalizeExerciseDefinitionsPayload(data);
             } catch (err) {
                 console.error("운동 사전 로드 실패", err);
-                exerciseDefinitions = { large_muscles: [], small_muscles: [], muscle_groups: {} };
+                exerciseDefinitions = { large_muscles: [], small_muscles: [], muscle_groups: {}, equipment_profiles: {} };
             }
         }
 
@@ -7326,13 +7327,21 @@
             return String(value || "").toLowerCase();
         }
 
+        function getExerciseEquipmentProfile(name) {
+            return exerciseDefinitions.equipment_profiles?.[String(name || "").trim()] || {};
+        }
+
         function isDumbbellExerciseName(name) {
+            const profile = getExerciseEquipmentProfile(name);
+            if (profile.loadType) return profile.equipmentType === "free_weight" && profile.loadType === "dumbbell";
             const lower = normalizeExerciseText(name);
             return ["고블릿 스쿼트", "해머 컬"].includes(lower.trim())
                 || lower.includes("덤벨") || lower.includes("db") || lower.includes("dumbbell");
         }
 
         function isBarbellExerciseName(name) {
+            const profile = getExerciseEquipmentProfile(name);
+            if (profile.loadType) return profile.equipmentType === "free_weight" && profile.loadType === "barbell";
             const lower = normalizeExerciseText(name);
             if (isDumbbellExerciseName(name)) return false;
             return [
@@ -7343,7 +7352,7 @@
 
         function roundToStep(value, step) {
             if (!step || step <= 0) return value;
-            return Math.round((parseFloat(value) || 0) / step) * step;
+            return Number((Math.round((parseFloat(value) || 0) / step) * step).toFixed(10));
         }
 
         function resolveEquipmentWeightFrontend(exerciseName, targetWeight) {
@@ -7363,7 +7372,7 @@
             const plates = (gym.availablePlates || standardPlates).map(value => parseFloat(value)).filter(value => value > 0);
             if (!plates.length) return weight;
 
-            const bar = 20.0;
+            const bar = parseFloat(gym.barbellWeight) || 20.0;
             const minPlate = Math.min(...plates);
             return weight <= bar ? bar : bar + roundToStep((weight - bar) / 2.0, minPlate) * 2.0;
         }
@@ -7955,10 +7964,14 @@
         const ASSISTED_MACHINE_EXERCISES = new Set(["머신 딥스", "머신 풀업"]);
 
         function isAssistedMachineExercise(name) {
+            const profile = getExerciseEquipmentProfile(name);
+            if (profile.loadType) return profile.equipmentType === "machine" && profile.loadType === "assistance";
             return ASSISTED_MACHINE_EXERCISES.has(String(name || "").trim());
         }
 
         function isBodyweightExercise(name) {
+            const profile = getExerciseEquipmentProfile(name);
+            if (profile.loadType) return profile.equipmentType === "bodyweight" && profile.loadType === "added_weight";
             return ["체중 풀업", "체중 딥스", "친업"].includes(String(name || "").trim());
         }
 
@@ -7977,14 +7990,25 @@
             const weight = parseFloat(previousWeight) || 0;
             let increment = getExerciseIncrementFrontend(name);
             const gym = getActiveGym();
+            const profile = getExerciseEquipmentProfile(name);
             if (isDumbbellExerciseName(name)) {
                 const step = parseFloat(gym.dumbbellInterval) || 2.0;
-                increment = Math.ceil(increment / step) * step;
-            } else if (isBarbellExerciseName(name) || ["EZ바 컬", "EZ바 스컬크러셔"].includes(name)) {
-                const plates = (gym.availablePlates || []).map(Number).filter(value => value > 0);
+                return Number((Math.ceil((weight + 1e-9) / step) * step).toFixed(10));
+            } else if (isBarbellExerciseName(name)) {
+                const plates = (gym.availablePlates || standardPlates).map(Number).filter(value => value > 0);
                 if (plates.length) {
                     const step = Math.min(...plates) * 2;
-                    increment = Math.ceil(increment / step) * step;
+                    const bar = parseFloat(gym.barbellWeight) || 20.0;
+                    const desired = weight + increment;
+                    if (desired <= bar) return bar;
+                    const units = Math.ceil(((desired - bar) - 1e-9) / step);
+                    return Number((bar + units * step).toFixed(10));
+                }
+            } else if (profile.loadType === "ez_bar" || ["EZ바 컬", "EZ바 스컬크러셔"].includes(name)) {
+                const plates = (gym.availablePlates || standardPlates).map(Number).filter(value => value > 0);
+                if (plates.length) {
+                    const step = Math.min(...plates) * 2;
+                    increment = Math.ceil((increment - 1e-9) / step) * step;
                 }
             }
             if (isAssistedMachineExercise(name)) {

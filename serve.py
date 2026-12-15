@@ -2022,9 +2022,23 @@ def load_exercise_definitions():
         return _EXERCISE_DEFINITIONS_CACHE
 
     definitions = load_json(EXERCISE_DEFINITIONS_FILE, {})
+    equipment_profiles = {}
+    for name, profile in (definitions.get("equipment_profiles") or {}).items():
+        clean_name = str(name).strip()
+        if not clean_name or not isinstance(profile, dict):
+            continue
+        equipment_type = str(profile.get("equipmentType") or "").strip()
+        load_type = str(profile.get("loadType") or "").strip()
+        if equipment_type and load_type:
+            equipment_profiles[clean_name] = {
+                "equipmentType": equipment_type,
+                "loadType": load_type,
+            }
+
     _EXERCISE_DEFINITIONS_CACHE = {
         "large": set(definitions.get("large_muscles") or []),
         "small": set(definitions.get("small_muscles") or []),
+        "equipmentProfiles": equipment_profiles,
         "muscleGroups": {
             str(name).strip(): str(muscle).strip()
             for name, muscle in (definitions.get("muscle_groups") or {}).items()
@@ -2452,17 +2466,31 @@ def active_gym(state):
     return gyms[0] if gyms else copy.deepcopy(DEFAULT_GYM)
 
 
+def exercise_equipment_profile(name):
+    definitions = load_exercise_definitions()
+    return definitions.get("equipmentProfiles", {}).get((name or "").strip(), {})
+
+
 def is_dumbbell_exercise(name):
+    profile = exercise_equipment_profile(name)
+    if profile:
+        return profile.get("equipmentType") == "free_weight" and profile.get("loadType") == "dumbbell"
     lower = (name or "").strip().lower()
     return lower in {"고블릿 스쿼트", "해머 컬"} or "덤벨" in lower or "dumbbell" in lower or "db" in lower
 
 
 def is_bodyweight_exercise(name):
     # These exercises record added load, not the user's body weight.
+    profile = exercise_equipment_profile(name)
+    if profile:
+        return profile.get("equipmentType") == "bodyweight" and profile.get("loadType") == "added_weight"
     return (name or "").strip() in {"체중 풀업", "체중 딥스", "친업"}
 
 
 def is_barbell_exercise(name):
+    profile = exercise_equipment_profile(name)
+    if profile:
+        return profile.get("equipmentType") == "free_weight" and profile.get("loadType") == "barbell"
     lower = (name or "").lower()
     if is_dumbbell_exercise(name):
         return False
@@ -2473,7 +2501,7 @@ def is_barbell_exercise(name):
 def round_to_step(value, step):
     if step <= 0:
         return value
-    return round(value / step) * step
+    return round(math.floor(value / step + 0.5 + 1e-12) * step, 10)
 
 
 def resolve_equipment_weight(exercise_name, target_weight, gym):
@@ -2489,7 +2517,8 @@ def resolve_equipment_weight(exercise_name, target_weight, gym):
         return target_weight, False, target_weight
 
     bar = as_float(gym.get("barbellWeight"), 20.0)
-    plates = [as_float(p) for p in gym.get("availablePlates", []) if as_float(p) > 0]
+    plate_values = gym.get("availablePlates") or DEFAULT_GYM.get("availablePlates", [])
+    plates = [as_float(p) for p in plate_values if as_float(p) > 0]
     if not plates:
         return target_weight, False, target_weight
 
@@ -2516,6 +2545,9 @@ ASSISTED_MACHINE_EXERCISES = {"머신 딥스", "머신 풀업"}
 
 
 def is_assisted_machine_exercise(exercise_name):
+    profile = exercise_equipment_profile(exercise_name)
+    if profile:
+        return profile.get("equipmentType") == "machine" and profile.get("loadType") == "assistance"
     return (exercise_name or "").strip() in ASSISTED_MACHINE_EXERCISES
 
 
@@ -2531,18 +2563,33 @@ def weight_meets_target(log):
 def progression_target_weight(exercise_name, previous_weight, gym=None):
     increment = get_increment(exercise_name)
     gym = gym or {}
+    previous_weight = as_float(previous_weight)
+    profile = exercise_equipment_profile(exercise_name)
+    load_type = profile.get("loadType")
     if is_dumbbell_exercise(exercise_name):
         step = as_float(gym.get("dumbbellInterval"), 2.0) or 2.0
-        increment = math.ceil(increment / step) * step
-    elif is_barbell_exercise(exercise_name) or exercise_name in {"EZ바 컬", "EZ바 스컬크러셔"}:
-        # EZ bars also take paired plates; do not impose a 20kg straight-bar minimum.
-        plates = [as_float(p) for p in gym.get("availablePlates", []) if as_float(p) > 0]
+        return round(math.ceil((previous_weight + 1e-9) / step) * step, 10)
+    if is_barbell_exercise(exercise_name):
+        plate_values = gym.get("availablePlates") or DEFAULT_GYM.get("availablePlates", [])
+        plates = [as_float(p) for p in plate_values if as_float(p) > 0]
         if plates:
             step = min(plates) * 2
-            increment = math.ceil(increment / step) * step
+            bar = as_float(gym.get("barbellWeight"), 20.0)
+            desired = previous_weight + increment
+            if desired <= bar:
+                return bar
+            units = math.ceil(((desired - bar) - 1e-9) / step)
+            return round(bar + units * step, 10)
+    elif load_type == "ez_bar" or exercise_name in {"EZ바 컬", "EZ바 스컬크러셔"}:
+        # EZ bars take paired plates, but their bar weight is not configured.
+        plate_values = gym.get("availablePlates") or DEFAULT_GYM.get("availablePlates", [])
+        plates = [as_float(p) for p in plate_values if as_float(p) > 0]
+        if plates:
+            step = min(plates) * 2
+            increment = math.ceil((increment - 1e-9) / step) * step
     if is_assisted_machine_exercise(exercise_name):
-        return max(0.0, as_float(previous_weight) - increment)
-    return as_float(previous_weight) + increment
+        return max(0.0, previous_weight - increment)
+    return previous_weight + increment
 
 
 def uniform_performed_session(previous, required_sets, rpe_target, exercise_name=None):
