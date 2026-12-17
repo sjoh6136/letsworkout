@@ -29,6 +29,13 @@ namespace = {"normalize_username": lambda name: str(name).lower(),
 exec(compile(ast.fix_missing_locations(ast.Module(body=[ast.ClassDef(name="Store", bases=[], keywords=[], body=selected, decorator_list=[])], type_ignores=[])), "store", "exec"), namespace)
 
 class SavePathsTests(unittest.TestCase):
+    def test_workout_finish_rejects_zero_performed_sets_before_persistence(self):
+        source_text = (ROOT / "serve.py").read_text(encoding="utf-8-sig")
+        node = next(n for n in SOURCE.body if isinstance(n, ast.FunctionDef) and n.name == "workout_finish")
+        route_source = ast.get_source_segment(source_text, node)
+        self.assertIn("if not any(log_performed(log) for log in raw_logs)", route_source)
+        self.assertIn('"retryable": False', route_source)
+
     def test_workout_keepalive_extends_live_cache_and_warms_missing_cache(self):
         touch_node = next(n for n in SOURCE.body if isinstance(n, ast.FunctionDef)
                           and n.name == "touch_state_cache")

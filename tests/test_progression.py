@@ -273,6 +273,28 @@ class ProgressionTests(unittest.TestCase):
             self.assertTrue(all(log["status"] == "SUCCESS" for log in latest))
             self.assertEqual(NS["next_progression_sets"](self.ex, latest, self.gym)[0]["reps"], 12)
 
+    def test_empty_sessions_do_not_advance_routine_or_hide_last_performed_session(self):
+        performed = [{**log, "submissionId": "performed", "sessionStartedAt": "2026-09-16T09:00:00+09:00",
+                      "completed": True, "checked": True}
+                     for log in self.logs]
+        empty = [{**log, "submissionId": "empty", "sessionStartedAt": "2026-09-16T18:00:00+09:00",
+                  "completed": False, "checked": False, "rpe": 0, "status": "FAIL"}
+                 for log in self.logs]
+        latest = NS["latest_exercise_logs"](performed + empty, 2, self.ex["name"], "Day 2")
+        self.assertTrue(all(log["submissionId"] == "performed" for log in latest))
+        self.assertEqual(len(NS["workout_sessions_from_logs"](performed + empty)), 1)
+
+        split_three = [{**log, "split": 3, "day": "Day 1"} for log in performed + empty]
+        position = NS["routine_position_for_split"](
+            {"logs": split_three}, 3, {"baselineLogCount": 0}, 3)
+        self.assertEqual(position["completedSessions"], 1)
+        self.assertEqual(position["nextRecommendedDay"], "Day 2")
+
+        partial = [{**log, "submissionId": "partial", "completed": index == 0,
+                    "checked": index == 0, "rpe": 8 if index == 0 else 0}
+                   for index, log in enumerate(self.logs)]
+        self.assertEqual(len(NS["workout_sessions_from_logs"](partial)), 1)
+
     def test_delayed_same_day_save_uses_actual_session_start(self):
         older = [{**log, "submissionId": "older", "status": "FAIL", "reps": 10}
                  for log in self.logs]
@@ -442,7 +464,8 @@ class ProgressionTests(unittest.TestCase):
             return [{"date": date, "split": 2, "week": 1, "day": day,
                      "exercise": "플랫 바벨 벤치프레스", "setNo": set_no,
                      "submissionId": submission_id, "cycleId": cycle_id,
-                     "routineVersion": version} for set_no in range(1, 4)]
+                     "routineVersion": version, "rpe": 8, "status": "SUCCESS",
+                     "completed": True, "checked": True} for set_no in range(1, 4)]
 
         logs = (session("v1-first", "v1-a", "ver.1", "2026-11-01", "Day 1")
                 + session("v2-first", "v2-a", "ver.2", "2026-11-08", "Day 1")

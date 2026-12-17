@@ -3412,6 +3412,17 @@
                     <button class="finish-flow-btn primary" type="button" onclick="saveWorkoutFromFinishModal()">저장</button>
                 </div>
             </div>
+            <div class="finish-flow-view" id="finish-empty-view" hidden>
+                <div class="finish-title">
+                    <h3>완료한 세트가 없습니다</h3>
+                    <button class="close-btn" type="button" onclick="closeFinishWorkoutModal()">×</button>
+                </div>
+                <p class="finish-choice-copy">운동 기록 없이 종료하시겠습니까?</p>
+                <div class="finish-choice-actions">
+                    <button class="finish-flow-btn secondary" type="button" onclick="closeFinishWorkoutModal()">계속 운동</button>
+                    <button class="finish-flow-btn danger" type="button" onclick="discardWorkoutFromFinishModal()">기록 없이 종료</button>
+                </div>
+            </div>
             <div class="finish-flow-view" id="finish-discard-view" hidden>
                 <div class="finish-title">
                     <h3>정말 삭제할까요?</h3>
@@ -8965,21 +8976,40 @@
 
         function showFinishChoiceView() {
             const choiceView = document.getElementById("finish-choice-view");
+            const emptyView = document.getElementById("finish-empty-view");
             const discardView = document.getElementById("finish-discard-view");
             if (choiceView) choiceView.hidden = false;
+            if (emptyView) emptyView.hidden = true;
+            if (discardView) discardView.hidden = true;
+        }
+
+        function showEmptyWorkoutFinishView() {
+            const choiceView = document.getElementById("finish-choice-view");
+            const emptyView = document.getElementById("finish-empty-view");
+            const discardView = document.getElementById("finish-discard-view");
+            if (choiceView) choiceView.hidden = true;
+            if (emptyView) emptyView.hidden = false;
             if (discardView) discardView.hidden = true;
         }
 
         function showFinishDiscardConfirm() {
             const choiceView = document.getElementById("finish-choice-view");
+            const emptyView = document.getElementById("finish-empty-view");
             const discardView = document.getElementById("finish-discard-view");
             if (choiceView) choiceView.hidden = true;
+            if (emptyView) emptyView.hidden = true;
             if (discardView) discardView.hidden = false;
         }
 
-        function openFinishWorkoutModal() {
+        function completedWorkoutSetCount() {
+            return document.querySelectorAll("#workout-container .set-row.checked").length;
+        }
+
+        function openFinishWorkoutModal(forceEmpty = false) {
             if (isFinishingWorkout) return;
-            showFinishChoiceView();
+            const emptyWorkout = forceEmpty || (activeWorkoutMode !== "cardio" && completedWorkoutSetCount() === 0);
+            if (emptyWorkout) showEmptyWorkoutFinishView();
+            else showFinishChoiceView();
             document.getElementById("finish-choice-overlay").classList.add("active");
         }
 
@@ -9164,6 +9194,10 @@
                 }
             });
 
+            if (!logs.some(log => log.completed)) {
+                openFinishWorkoutModal(true);
+                return;
+            }
             const invalidRpe = logs.find(log => log.completed && (log.rpe <= 0 || log.rpe > 10));
             if (invalidRpe) {
                 alert(`${invalidRpe.exercise} ${invalidRpe.setNo}세트: 완료한 세트의 RPE를 0 초과, 10 이하로 입력해주세요.`);

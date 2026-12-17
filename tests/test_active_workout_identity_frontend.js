@@ -1,5 +1,8 @@
 const fs = require('fs'), path = require('path'), vm = require('vm'), assert = require('assert');
 const html = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/index.html'), 'utf8');
+assert(html.includes('id="finish-empty-view"'));
+assert(html.includes('>계속 운동</button>'));
+assert(html.includes('>기록 없이 종료</button>'));
 const day = {
     id: 'Day 2',
     exercises: [{
@@ -9,14 +12,14 @@ const day = {
 };
 const row = {
     dataset: {targetWeight: '85', targetReps: '5', targetRpe: '8'},
-    classList: {contains: value => value === 'checked'},
+    classList: {contains: value => value === 'checked' && rowChecked},
     querySelector: selector => ({
         '.weight-input': {value: '85'},
         '.reps-input': {value: '5'},
         '.rpe-input-field': {value: '8'}
     }[selector])
 };
-let submitted, queued;
+let submitted, queued, emptyShown = false, rowChecked = true;
 const ctx = {
     console, Date,
     activeWorkoutMode: 'routine', isFinishingWorkout: false,
@@ -57,6 +60,7 @@ const ctx = {
     },
     handleWorkoutFinishSaved() {}, handleRejectedWorkoutFinish: () => false,
     finishErrorMessage: () => 'error', schedulePendingWorkoutRetry() {},
+    openFinishWorkoutModal: forceEmpty => { emptyShown = forceEmpty === true; },
     loadPendingWorkoutSubmissions: () => [], alert: message => { throw Error(message); }
 };
 vm.createContext(ctx);
@@ -80,5 +84,12 @@ vm.runInContext(html.slice(finishStart, finishEnd), ctx);
         assert(payload.logs.every(log => log.split === 2 && log.week === 7));
         assert(payload.replacements.every(item => item.split === 2 && item.week === 7));
     }
+    rowChecked = false;
+    queued = undefined;
+    submitted = undefined;
+    await ctx.finishWorkout();
+    assert.equal(queued, undefined);
+    assert.equal(submitted, undefined);
+    assert.equal(emptyShown, true);
     console.log('active workout split, position, version and cycle remain bound through finish and retry: PASS');
 })().catch(error => { console.error(error); process.exitCode = 1; });

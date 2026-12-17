@@ -2343,7 +2343,7 @@ def progression_logs_for_entry(state, split, entry):
 
 
 def workout_sessions_from_logs(logs):
-    sessions = []
+    session_groups = []
     last_key = None
     seen_sets = set()
     for log in logs:
@@ -2357,11 +2357,13 @@ def workout_sessions_from_logs(logs):
             ])
         set_key = (log.get("exercise"), as_int(log.get("setNo"), 1))
         if key != last_key or set_key in seen_sets:
-            sessions.append(log)
+            session_groups.append([])
             seen_sets = set()
+        session_groups[-1].append(log)
         seen_sets.add(set_key)
         last_key = key
-    return sessions
+    return [group[0] for group in session_groups
+            if any(log_performed(log) for log in group)]
 
 
 def routine_position_for_split(state, split, entry, routine_day_count):
@@ -2737,6 +2739,8 @@ def latest_exercise_logs(logs, split, exercise_name, day_id=None):
             sessions.append([])
         sessions[-1].append(log)
         last_key, last_set = key, set_no
+    sessions = [session for session in sessions
+                if any(log_performed(log) for log in session)]
     if not sessions:
         return []
     return max(enumerate(sessions),
@@ -3673,9 +3677,13 @@ def workout_finish():
     baseline_log_count = as_int(progress_entry.get("baselineLogCount"))
     routine_load_ms = int((time.perf_counter() - routine_started_at) * 1000)
     exercise_defs = workout_exercise_lookup(active_routines, split, day_id, body.get("replacements", []))
-    if duplicate_exercise_sets(body.get("logs", [])):
+    raw_logs = body.get("logs", [])
+    if duplicate_exercise_sets(raw_logs):
         return jsonify({"error": "한 세션에 같은 운동을 두 번 넣을 수 없습니다. 중복 종목을 확인해주세요."}), 400
-    logs = normalize_logs(body.get("logs", []), split, week, day_id, exercise_defs, submission_id, username, user_id)
+    if not any(log_performed(log) for log in raw_logs):
+        return jsonify({"error": "완료한 세트가 없어 운동 기록을 저장하지 않았습니다.",
+                        "retryable": False}), 400
+    logs = normalize_logs(raw_logs, split, week, day_id, exercise_defs, submission_id, username, user_id)
     if any(log["completed"] and not 0 < log["rpe"] <= 10 for log in logs):
         return jsonify({"error": "완료한 세트의 RPE를 0 초과, 10 이하로 입력해주세요.",
                         "retryable": False}), 400

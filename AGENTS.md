@@ -14,6 +14,13 @@ The core value of this project is not decoration. It is:
 
 This is a small shared app with per-user data isolation. Prefer simple, obvious code over generalized systems.
 
+## Bug Triage Priority
+
+- First inspect and fix anything that can change the workout itself: routine day/version/cycle, exercise identity, target kg/reps/sets/RPE, exercise overlap, history selection, and progressive-overload results.
+- Treat these routine-integrity bugs as the highest user-impact priority, ahead of save latency, request speed, caching, or general server-communication improvements.
+- A save failure, lost record, cross-user write, or data corruption is still critical and must not be deferred as a mere performance issue.
+- When several issues are reported together, verify the routine/progression path first and report its result separately before optimizing infrastructure behavior.
+
 ## User Request Handling
 
 - Treat the user's latest explicit request as the working priority.
