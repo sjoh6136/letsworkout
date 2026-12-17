@@ -11,7 +11,7 @@ const ctx = {console, activeWorkoutMode:'routine', getActiveWorkoutDayObj:()=>({
     ensureExerciseBaseSets:ex=>parseInt(ex.baseSets||ex.sets)||3,
     exerciseWeightMeetsTargetFrontend:(n,w,t)=>n==='머신 풀업'?w<=t:w>=t,
     getProgressedWeightFrontend:(n,w)=>n==='머신 풀업'?Math.max(0,w-5):w+2.5,
-    startRestTimerForExercise:()=>{},calculateVolume:()=>{}};
+    startRestTimerForExercise:()=>{},calculateVolume:()=>{},maybeOpenRoutineFinishPrompt:()=>{}};
 vm.createContext(ctx);
 for(const name of ['originalProgressionBasis','paintProgressionChoice','progressionSetNumber',
     'isBaseProgressionSet','hasCheckedBaseProgressionSet','refreshProgressionChoiceLock',

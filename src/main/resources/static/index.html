@@ -7890,6 +7890,30 @@
             scheduleActiveWorkoutDraftSave(0);
         }
 
+        function allRequiredRoutineSetsCompleted() {
+            if (activeWorkoutMode !== "routine") return false;
+            const dayObj = getActiveWorkoutDayObj();
+            const exercises = dayObj?.exercises || [];
+            if (!exercises.length) return false;
+
+            return exercises.every((exercise, exerciseIdx) => {
+                const requiredSets = ensureExerciseBaseSets(exercise, exerciseIdx);
+                if (requiredSets < 1) return false;
+                for (let setNo = 1; setNo <= requiredSets; setNo++) {
+                    const row = document.getElementById(`row-${exerciseIdx}-${setNo}`);
+                    if (!row?.classList?.contains("checked")) return false;
+                }
+                return true;
+            });
+        }
+
+        function maybeOpenRoutineFinishPrompt(exIdx, setNo, checked) {
+            if (!checked || activeWorkoutMode !== "routine") return;
+            const exercise = getActiveWorkoutDayObj()?.exercises?.[exIdx];
+            if (!exercise || !isBaseProgressionSet(exercise, setNo)) return;
+            if (allRequiredRoutineSetsCompleted()) openFinishWorkoutModal();
+        }
+
         // Check button click logic
         function toggleSet(exIdx, setNo) {
             const row = document.getElementById(`row-${exIdx}-${setNo}`);
@@ -7911,6 +7935,7 @@
 
             btn.setAttribute("aria-pressed", String(row.classList.contains("checked")));
             calculateVolume();
+            maybeOpenRoutineFinishPrompt(exIdx, setNo, row.classList.contains("checked"));
         }
 
         function calculateVolume() {
