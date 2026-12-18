@@ -21,6 +21,7 @@ async function test(kind) {
         activeFinishPendingSubmissionId:null, activeCardioFinishPendingSubmissionId:null,
         PENDING_WORKOUT_BACKGROUND_RETRY_MS:15000, finishErrorMessage:()=> 'offline',
         showWorkoutSaveState:()=>{}, fetchBootstrap:async()=>{}, fetchCardioLogs:async()=>{},
+        isActiveWorkoutSubmissionId:()=>false, handleWorkoutFinishSaved:()=>{}, handleRejectedWorkoutFinish:()=>false,
         schedulePendingWorkoutRetry:()=>{}, schedulePendingCardioRetry:()=>{}};
     ctx[`loadPending${kind}Submissions`] = () => JSON.parse(JSON.stringify(queue));
     ctx[`savePending${kind}Submissions`] = items => (queue = items, true);
@@ -97,5 +98,68 @@ function testLegacyMigration() {
     assert.equal(storage.has('workout'),true);
     assert.deepEqual(ctx.loadPendingWorkoutSubmissions(),[]);
 }
-(async()=>{await test('Workout'); await test('Cardio'); testLegacyMigration(); console.log('pending queue concurrency, account isolation, safe legacy migration, cancellation, changed payload and 12-item retention: PASS');})()
+function testWorkoutSaveLock() {
+    let queue=[{submissionId:'active'}], choiceShown=0;
+    const enabled={disabled:false,dataset:{}}, alreadyDisabled={disabled:true,dataset:{}};
+    const container={setAttribute:(key,value)=>container[key]=value,
+        querySelectorAll:()=>[enabled,alreadyDisabled]};
+    const overlay={classList:{add:()=>choiceShown++}};
+    const finishButton={disabled:false,innerText:''};
+    const ctx={isFinishingWorkout:false,activeFinishPendingSubmissionId:null,
+        activeWorkoutSubmissionId:'active',activeWorkoutDay:{},activeWorkoutMode:'routine',
+        loadPendingWorkoutSubmissions:()=>queue,completedWorkoutSetCount:()=>1,
+        showFinishChoiceView:()=>{},showEmptyWorkoutFinishView:()=>{},
+        scheduleActiveWorkoutHeaderSpaceUpdate:()=>{},
+        document:{getElementById:id=>id==='workout-container'?container
+            :id==='finish-workout-btn'?finishButton:overlay}};
+    vm.createContext(ctx);
+    for(const name of ['isActiveWorkoutSubmissionId','hasPendingActiveWorkoutSubmission',
+        'workoutInteractionShouldBeLocked','setWorkoutInteractionLocked','openFinishWorkoutModal']) load(ctx,name);
+    load(ctx,'setFinishButtonSaving');
+    assert.equal(ctx.isActiveWorkoutSubmissionId('active'),true);
+    assert.equal(ctx.hasPendingActiveWorkoutSubmission(),true);
+    ctx.setWorkoutInteractionLocked();
+    assert.equal(enabled.disabled,true);
+    assert.equal(alreadyDisabled.disabled,true);
+    ctx.setFinishButtonSaving(false);
+    assert.equal(finishButton.disabled,true);
+    ctx.openFinishWorkoutModal();
+    assert.equal(choiceShown,0);
+    queue=[];
+    ctx.setWorkoutInteractionLocked();
+    assert.equal(enabled.disabled,false);
+    assert.equal(alreadyDisabled.disabled,true);
+    ctx.setFinishButtonSaving(false);
+    assert.equal(finishButton.disabled,false);
+    ctx.openFinishWorkoutModal();
+    assert.equal(choiceShown,1);
+}
+async function testActiveWorkoutRetryResolution() {
+    let queue=[{submissionId:'active'}], result='';
+    const ctx={console:{warn(){}},Date,authUser:{username:'alice'},isFinishingWorkout:false,
+        activeWorkoutDay:{},activeWorkoutSubmissionId:'active',activeFinishPendingSubmissionId:null,
+        pendingWorkoutRetryInFlight:false,PENDING_WORKOUT_RETRY_DELAY_MS:4000,
+        PENDING_WORKOUT_BACKGROUND_RETRY_MS:15000,currentStorageOwner:()=> 'alice',
+        loadPendingWorkoutSubmissions:()=>JSON.parse(JSON.stringify(queue)),
+        savePendingWorkoutSubmissions:items=>(queue=items,true),showWorkoutSaveState:()=>{},
+        schedulePendingWorkoutRetry:()=>{},finishErrorMessage:err=>err.message,
+        fetchBootstrap:async()=>{},DraftManager:{load:async()=>null},clearActiveWorkoutDraft:()=>{}};
+    ctx.handleWorkoutFinishSaved=(data,id)=>{result=`saved:${id}`;queue=queue.filter(item=>item.submissionId!==id);};
+    ctx.handleRejectedWorkoutFinish=(err,id)=>{result=`rejected:${id}`;queue=queue.filter(item=>item.submissionId!==id);return true;};
+    vm.createContext(ctx);
+    for(const name of ['isActiveWorkoutSubmissionId','reconcilePendingSubmissions']) load(ctx,name);
+    load(ctx,'retryPendingWorkoutSubmissions',true);
+    ctx.submitWorkoutPayloadWithRetry=async()=>({});
+    await ctx.retryPendingWorkoutSubmissions();
+    assert.equal(result,'saved:active');
+    assert.equal(queue.length,0);
+    queue=[{submissionId:'active'}];result='';
+    ctx.submitWorkoutPayloadWithRetry=async()=>{const err=Error('invalid');err.retryable=false;throw err;};
+    await ctx.retryPendingWorkoutSubmissions();
+    assert.equal(result,'rejected:active');
+    assert.equal(queue.length,0);
+}
+(async()=>{await test('Workout'); await test('Cardio'); testLegacyMigration(); testWorkoutSaveLock();
+    await testActiveWorkoutRetryResolution();
+    console.log('pending queue concurrency, account isolation, active save locking, retry resolution and legacy migration: PASS');})()
     .catch(error=>{console.error(error);process.exitCode=1;});

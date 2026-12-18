@@ -19,7 +19,7 @@ const row = {
         '.rpe-input-field': {value: '8'}
     }[selector])
 };
-let submitted, queued, emptyShown = false, rowChecked = true;
+let submitted, queued, emptyShown = false, rowChecked = true, pendingSave = false;
 const ctx = {
     console, Date,
     activeWorkoutMode: 'routine', isFinishingWorkout: false,
@@ -60,6 +60,7 @@ const ctx = {
     },
     handleWorkoutFinishSaved() {}, handleRejectedWorkoutFinish: () => false,
     finishErrorMessage: () => 'error', schedulePendingWorkoutRetry() {},
+    hasPendingActiveWorkoutSubmission: () => pendingSave,
     openFinishWorkoutModal: forceEmpty => { emptyShown = forceEmpty === true; },
     loadPendingWorkoutSubmissions: () => [], alert: message => { throw Error(message); }
 };
@@ -74,6 +75,11 @@ const finishEnd = html.indexOf('        async function finishCardioWorkout()', f
 vm.runInContext(html.slice(finishStart, finishEnd), ctx);
 
 (async () => {
+    pendingSave = true;
+    await ctx.finishWorkout();
+    assert.equal(queued, undefined);
+    assert.equal(submitted, undefined);
+    pendingSave = false;
     await ctx.finishWorkout();
     for (const payload of [queued, submitted]) {
         assert.equal(payload.split, 2);

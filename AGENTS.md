@@ -310,6 +310,8 @@ Prioritize:
 
 When every prescribed base set in a regular routine is checked, open the existing finish/save confirmation automatically. Exercise order does not matter. Never auto-save; optional added sets, free workouts, and cardio do not trigger this prompt.
 
+Once a workout save request starts, lock set inputs, checks, progression choices, added sets, and replacement actions until it succeeds or is definitively rejected. A queued submission must not be edited or submitted again under the same submission ID. On definitive rejection, preserve the draft and unlock it for correction.
+
 Free workouts must use the existing draft storage and restoration flow, preserving mode, inputs, completion, added sets, and elapsed time. Restoring a free workout must not change the regular split or routine progress. Legacy drafts without mode remain regular workouts unless their day is `Free Workout`.
 
 Avoid:

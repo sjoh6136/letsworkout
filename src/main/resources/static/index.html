@@ -4385,6 +4385,39 @@
             savePendingWorkoutSubmissions(loadPendingWorkoutSubmissions(owner).filter(item => item.submissionId !== submissionId), owner);
         }
 
+        function isActiveWorkoutSubmissionId(submissionId) {
+            if (!submissionId) return false;
+            return submissionId === activeFinishPendingSubmissionId
+                || (!!activeWorkoutDay && submissionId === activeWorkoutSubmissionId);
+        }
+
+        function hasPendingActiveWorkoutSubmission() {
+            const submissionIds = new Set([activeFinishPendingSubmissionId, activeWorkoutSubmissionId].filter(Boolean));
+            return submissionIds.size > 0
+                && loadPendingWorkoutSubmissions().some(item => submissionIds.has(item.submissionId));
+        }
+
+        function workoutInteractionShouldBeLocked() {
+            return isFinishingWorkout || hasPendingActiveWorkoutSubmission();
+        }
+
+        function setWorkoutInteractionLocked(locked = workoutInteractionShouldBeLocked()) {
+            const container = document.getElementById("workout-container");
+            if (!container) return;
+            container.setAttribute("aria-busy", String(!!locked));
+            container.querySelectorAll("input, button").forEach(control => {
+                if (locked) {
+                    if (!control.disabled) {
+                        control.disabled = true;
+                        control.dataset.workoutSaveLocked = "true";
+                    }
+                } else if (control.dataset.workoutSaveLocked === "true") {
+                    control.disabled = false;
+                    delete control.dataset.workoutSaveLocked;
+                }
+            });
+        }
+
         function schedulePendingWorkoutRetry(delayMs = PENDING_WORKOUT_BACKGROUND_RETRY_MS) {
             if (pendingWorkoutRetryTimer) {
                 clearTimeout(pendingWorkoutRetryTimer);
@@ -4690,12 +4723,18 @@
                         if (ownerStillActive()) showWorkoutSaveState(data.sheetsConnected === false ? "서버 임시 저장 완료 · Sheets 연결 확인 필요" : "서버 저장 완료", true);
                         savedAny = true;
                         if (payload.submissionId) savedSubmissionIds.add(payload.submissionId);
-                        if (ownerStillActive() && payload.submissionId && payload.submissionId === activeFinishPendingSubmissionId) {
+                        if (ownerStillActive() && isActiveWorkoutSubmissionId(payload.submissionId)) {
                             handledActive = true;
                             handleWorkoutFinishSaved(data, payload.submissionId);
                         }
                     } catch (err) {
                         console.warn("pending 운동 기록 재전송 실패", err);
+                        if (err?.retryable === false && ownerStillActive()
+                                && isActiveWorkoutSubmissionId(payload.submissionId)) {
+                            handledActive = true;
+                            handleRejectedWorkoutFinish(err, payload.submissionId);
+                            continue;
+                        }
                         remaining.push({
                             ...payload,
                             pendingAttempts: (parseInt(payload.pendingAttempts, 10) || 0) + 1,
@@ -5342,10 +5381,12 @@
         }
 
         function setFinishButtonSaving(isSaving) {
+            const locked = !!isSaving || workoutInteractionShouldBeLocked();
+            setWorkoutInteractionLocked(locked);
             const button = document.getElementById("finish-workout-btn");
             if (!button) return;
-            button.disabled = isSaving;
-            button.innerText = isSaving ? "저장중" : "완료";
+            button.disabled = locked;
+            button.innerText = locked ? "저장중" : "완료";
             scheduleActiveWorkoutHeaderSpaceUpdate();
         }
 
@@ -6943,6 +6984,7 @@
                 addCard.innerHTML = `<button type="button" onclick="openFreeExercisePicker()">운동 추가</button>`;
                 container.appendChild(addCard);
             }
+            setFinishButtonSaving(hasPendingActiveWorkoutSubmission());
         }
 
         function renderCardioWorkout() {
@@ -9031,7 +9073,7 @@
         }
 
         function openFinishWorkoutModal(forceEmpty = false) {
-            if (isFinishingWorkout) return;
+            if (workoutInteractionShouldBeLocked()) return;
             const emptyWorkout = forceEmpty || (activeWorkoutMode !== "cardio" && completedWorkoutSetCount() === 0);
             if (emptyWorkout) showEmptyWorkoutFinishView();
             else showFinishChoiceView();
@@ -9127,6 +9169,11 @@
                 return finishCardioWorkout();
             }
             if (isFinishingWorkout) return;
+            if (hasPendingActiveWorkoutSubmission()) {
+                showWorkoutSaveState("기기에 보관됨 · 서버에 다시 저장 중");
+                schedulePendingWorkoutRetry(500);
+                return;
+            }
             const isFreeWorkout = activeWorkoutMode === "free";
             const workoutSplit = isFreeWorkout
                 ? 0 : (parseInt(activeWorkoutSplit, 10) || oneRms.activeSplit);
