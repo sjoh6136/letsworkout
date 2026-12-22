@@ -3,7 +3,7 @@ const vm = require('vm');
 const assert = require('assert');
 const path = require('path');
 const root = path.join(__dirname, '../src/main/resources/static');
-const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const html = require('./frontend_source');
 const editableSetBadge = html.split(/\r?\n/).find(line => line.includes('Set ${set.setNo}:'));
 assert(editableSetBadge, 'saved set badge markup');
 assert(!editableSetBadge.includes('수정'), 'editable set badge should not show redundant edit text');
@@ -30,7 +30,7 @@ const ctx = {oneRms:{activeSplit:2},activeWorkoutMode:'routine',completedLogs:[]
     formatKg:x=>String(Number(x)),roundToHalf:x=>Math.round(x*2)/2,
     document:{getElementById:id=>elements[id]},setTimeout:()=>1,clearTimeout:()=>{}};
 vm.createContext(ctx);
-vm.runInContext(source+'\n'+fs.readFileSync(path.join(root,'workout-history.js'),'utf8'),ctx);
+vm.runInContext(source+'\n'+fs.readFileSync(path.join(root,'js/history-editor.js'),'utf8'),ctx);
 const make=(exercise,day,weight,reps=12)=>[1,2,3].map(setNo=>({date:'2026-10-01',split:2,week:1,
     exercise,day,setNo,weight,reps,targetWeight:weight,targetReps:reps,rpe:8,status:'SUCCESS'}));
 ctx.completedLogs=[...make('레그 컬','Day 1',30),...make('레그 컬','Day 3',50,8),

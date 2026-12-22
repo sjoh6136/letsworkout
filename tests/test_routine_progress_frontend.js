@@ -3,7 +3,7 @@ const path = require('path');
 const assert = require('assert');
 const vm = require('vm');
 
-const html = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/index.html'), 'utf8');
+const html = require('./frontend_source');
 const resetSource = html.slice(html.indexOf('        async function resetRoutineProgress('), html.indexOf('        function resetActiveRoutineProgress('));
 const versionSource = html.slice(html.indexOf('        async function setTwoDayVersion('), html.indexOf('        document.addEventListener("click"', html.indexOf('        async function setTwoDayVersion(')));
 

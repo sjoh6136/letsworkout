@@ -1,5 +1,5 @@
 const fs = require('fs'), path = require('path'), vm = require('vm'), assert = require('assert');
-const html = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/index.html'), 'utf8');
+const html = require('./frontend_source');
 const elements = {};
 const el = id => elements[id] ||= {style: {}, classList: {add() {}, remove() {}}};
 let savedRows;

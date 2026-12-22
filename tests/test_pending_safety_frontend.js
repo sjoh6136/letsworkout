@@ -1,5 +1,5 @@
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
-const html = fs.readFileSync(require('path').join(__dirname, '../src/main/resources/static/index.html'), 'utf8');
+const html = require('./frontend_source');
 const keepaliveSource = html.slice(html.indexOf('        function pingWorkoutKeepAlive()'), html.indexOf('\n        }', html.indexOf('        function pingWorkoutKeepAlive()')) + 10);
 assert(keepaliveSource.includes('fetch("/api/workout/keepalive"'));
 assert(keepaliveSource.includes('method: "POST"'));

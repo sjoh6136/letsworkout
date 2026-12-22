@@ -1,0 +1,10 @@
+        #history-day-select { width:100%; margin:8px 0; padding:10px; border-radius:8px; background:var(--bg-card,#18181e); color:var(--text-main,#fff); border:1px solid var(--card-border); font-size:14px; }
+        #workout-save-state { position:fixed; bottom:calc(80px + var(--safe-bottom)); left:50%; transform:translateX(-50%); z-index:10001; width:max-content; max-width:90vw; padding:10px 14px; border-radius:12px; background:#24242b; color:#fff; font-size:12px; pointer-events:none; box-shadow:0 3px 12px #0006; }
+        .saved-log-fields { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:18px 0; }
+        .saved-log-fields label { font-size:12px; }
+        .saved-log-fields input { display:block; width:100%; box-sizing:border-box; margin-top:6px; padding:10px 6px; border:1px solid var(--card-border); border-radius:8px; background:#101014; color:#fff; font-size:16px; }
+        .saved-log-actions { display:flex; gap:10px; margin-top:16px; }
+        .saved-log-actions button { flex:1; padding:12px 6px; border:1px solid var(--card-border); border-radius:8px; background:#25252d; color:#fff; }
+        .saved-log-actions button[type=submit] { background:var(--accent,#675cff); }
+        button.log-set-badge { font-family:inherit; text-align:left; cursor:pointer; }
+        button.log-set-badge:disabled { opacity:1; cursor:default; }

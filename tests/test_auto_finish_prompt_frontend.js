@@ -1,5 +1,5 @@
 const fs = require('fs'), path = require('path'), vm = require('vm'), assert = require('assert');
-const html = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/index.html'), 'utf8');
+const html = require('./frontend_source');
 
 const exercises = [
     {name: '덤벨 벤치 프레스', sets: 3, baseSets: 2},

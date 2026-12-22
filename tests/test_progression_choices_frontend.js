@@ -1,5 +1,5 @@
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
-const html = fs.readFileSync(require('path').join(__dirname,'../src/main/resources/static/index.html'),'utf8');
+const html = require('./frontend_source');
 let ex = {name:'덤벨 컬',sets:3,repsRange:'8-12',rpeTarget:8,targetWeight:15,targetReps:8};
 let painted = {}, saved = 0;
 const element = {hidden:true,querySelector: selector => selector === '.progression-switch'

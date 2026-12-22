@@ -1,5 +1,5 @@
 const fs = require('fs'), path = require('path'), vm = require('vm'), assert = require('assert');
-const html = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/index.html'), 'utf8');
+const html = require('./frontend_source');
 assert(html.includes('id="finish-empty-view"'));
 assert(html.includes('>계속 운동</button>'));
 assert(html.includes('>기록 없이 종료</button>'));

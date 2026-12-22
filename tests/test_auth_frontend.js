@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
 
-const html = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/index.html'), 'utf8');
+const html = require('./frontend_source');
 const modeSource = html.slice(html.indexOf('        function setAuthMode('), html.indexOf('        function showAuthOverlay('));
 const submitSource = html.slice(html.indexOf('        async function submitAuth('), html.indexOf('        async function logout('));
 

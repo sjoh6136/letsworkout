@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
-const html = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/index.html'), 'utf8');
+const html = require('./frontend_source');
 let now = 100000, nextId = 1;
 const timers = new Map();
 const exercises = [{name:'힙 어브덕션',restSeconds:60},{name:'레그 컬',restSeconds:90}];

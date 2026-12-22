@@ -3,7 +3,7 @@ const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-const html = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/index.html'), 'utf8');
+const html = require('./frontend_source');
 const sourceBetween = (start, end) => {
     const from = html.indexOf(start);
     const to = html.indexOf(end, from + start.length);
