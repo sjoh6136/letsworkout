@@ -58,9 +58,14 @@ The active app is a Flask backend serving a static HTML/CSS/JS frontend.
 
 Important files:
 
-- `serve.py`: main Flask API and static file server
-- `src/main/resources/static/index.html`: main UI and frontend logic
-- `src/main/resources/static/styles.css`: app styling
+- `serve.py`: thin WSGI entry point that exports `app = create_app()`
+- `app/factory.py`: Flask application factory and Blueprint registration
+- `app/auth.py`, `app/sheets_store.py`, `app/progression.py`, `app/logs.py`: authentication, Sheets persistence, progression, and log services
+- `app/routes/`: API and static-serving Blueprints grouped by feature
+- `src/main/resources/static/index.html`: frontend markup and ordered asset loading
+- `src/main/resources/static/js/`: frontend state, API, persistence, workout, progression, timer, history, settings, and calendar modules
+- `src/main/resources/static/css/`: extracted base and history-editor styles
+- `src/main/resources/static/styles.css`: compatibility/component overrides loaded after the base styles
 - `data/routines.json`: source of truth for routines used by the app
 - `data/routines.md`: human-readable routine summary
 - `exercise_list.md`: exercise naming, muscle classification, increment policy
@@ -69,7 +74,7 @@ Important files:
 - `progression_rules.md`: progressive overload behavior
 - `render.yaml`: Render service definition
 
-There are older Java/Spring files in `src/main/java`, but the current deployed app runs through `serve.py`.
+The active codebase is Python/Flask only. The unused Java/Spring prototype was removed after confirming that Render, tests, and local execution do not reference it.
 
 ## Source Of Truth
 
@@ -352,13 +357,13 @@ Before finishing code or data changes, run the relevant checks.
 Python syntax:
 
 ```bash
-python -m py_compile serve.py
+python -m compileall -q serve.py app
 ```
 
 Frontend script parse check:
 
-```bash
-node -e "const fs=require('fs'); const h=fs.readFileSync('src/main/resources/static/index.html','utf8'); for (const m of h.matchAll(/<script>([\\s\\S]*?)<\\/script>/g)) new Function(m[1]); console.log('js parse ok')"
+```powershell
+Get-ChildItem 'src/main/resources/static/js' -Filter '*.js' | ForEach-Object { node --check $_.FullName }
 ```
 
 Routine JSON parse and RPE check:

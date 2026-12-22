@@ -4,6 +4,18 @@
 
 개인용 운동 루틴/기록 웹앱입니다. 현재 실행 진입점은 `serve.py` 하나이며, Flask가 정적 UI와 API를 함께 제공합니다.
 
+## 구조
+
+- `serve.py`: Render/Gunicorn 호환을 유지하는 얇은 WSGI 진입점
+- `app/`: Flask 설정, 인증, Google Sheets 저장, 프로그레션, 로그 처리
+- `app/routes/`: 인증·설정·운동·기록·헬스장·상태 확인 Blueprint
+- `src/main/resources/static/index.html`: 화면 마크업과 정적 파일 로딩 순서
+- `src/main/resources/static/js/`: 상태·API·저장·운동·타이머·기록 등 프런트 기능 모듈
+- `src/main/resources/static/css/`: 기본 및 기록 편집기 스타일
+- `src/main/resources/static/styles.css`: 기존 컴포넌트/호환 스타일
+
+기존 배포 명령인 `gunicorn serve:app`은 그대로 유지됩니다.
+
 ## 로컬 실행
 
 ```powershell

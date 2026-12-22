@@ -1,7 +1,7 @@
 # LET'S WORKOUT 프로젝트 인수인계
 
 마지막 정리일: 2026-09-29  
-프로젝트 위치(기존 PC): `E:\AiAgent\matt-vena-powerlifting`  
+프로젝트 위치: `D:\AI작업\AiAgent\matt-vena-powerlifting`
 GitHub: https://github.com/sjoh6136/letsworkout  
 운영 URL: https://letsworkout-nm75.onrender.com
 
@@ -24,8 +24,8 @@ GitHub: https://github.com/sjoh6136/letsworkout
 
 ## 2. 현재 운영 구조
 
-- 백엔드: Flask 단일 서버 `serve.py`
-- 프론트엔드: `src/main/resources/static/index.html`, `styles.css`
+- 백엔드: `serve.py` 얇은 진입점 + `app/` Flask 모듈/Blueprint
+- 프론트엔드: `index.html` 마크업 + `static/js/`, `static/css/` 기능 모듈
 - 운영 DB: Google Sheets
 - 저장소: GitHub `sjoh6136/letsworkout`, `main` 브랜치
 - 배포: Render Python Web Service
@@ -43,9 +43,13 @@ Render 자동 배포가 항상 동작하지 않는다. 업데이트 요청은 �
 
 | 파일 | 역할 |
 |---|---|
-| `serve.py` | Flask API, 인증, Google Sheets 저장, 루틴 계산 |
-| `src/main/resources/static/index.html` | 메인 화면과 대부분의 프론트 로직 |
-| `src/main/resources/static/styles.css` | 화면 스타일 |
+| `serve.py` | `app = create_app()`을 제공하는 Render/Gunicorn 진입점 |
+| `app/` | 설정, 인증, Sheets 저장, 로그, 루틴, 점진적 과부하 서비스 |
+| `app/routes/` | 인증, 설정, 운동, 기록, 헬스장, 상태 확인 Blueprint |
+| `src/main/resources/static/index.html` | 메인 화면 마크업과 정적 파일 로딩 순서 |
+| `src/main/resources/static/js/` | 상태, API, 저장, 운동, 점진적 과부하, 타이머, 기록, 설정 모듈 |
+| `src/main/resources/static/css/` | 인라인에서 분리한 기본/기록 편집 스타일 |
+| `src/main/resources/static/styles.css` | 기존 컴포넌트 및 호환 스타일 |
 | `data/routines.json` | 실제 앱이 사용하는 루틴 원본 |
 | `data/routines.md` | 사람이 검토하기 위한 루틴 요약 |
 | `exercise_list.md` | 운동명, 대근육/소근육 분류, 증량 정책 |
@@ -54,7 +58,7 @@ Render 자동 배포가 항상 동작하지 않는다. 업데이트 요청은 �
 | `progression_rules.md` | 점진적 과부하 확정 규칙 |
 | `AGENTS.md` | 작업 범위, 검증, 배포 규칙 |
 
-현재 배포는 오래된 Java/Spring 코드가 아니라 `serve.py`를 사용한다.
+현재 배포는 `serve.py`에서 `app/`의 Flask 앱 팩토리를 호출한다. 실행·테스트·배포에서 참조되지 않던 Java/Spring 프로토타입은 제거했다.
 
 ## 4. 루틴 관련 확정사항
 
@@ -286,8 +290,8 @@ node tests/test_progression_frontend.js
 기본 문법 확인:
 
 ```powershell
-python -m py_compile serve.py
-node -e "const fs=require('fs'); const h=fs.readFileSync('src/main/resources/static/index.html','utf8'); for (const m of h.matchAll(/<script>([\\s\\S]*?)<\\/script>/g)) new Function(m[1]); console.log('js parse ok')"
+python -m compileall -q serve.py app
+Get-ChildItem 'src/main/resources/static/js' -Filter '*.js' | ForEach-Object { node --check $_.FullName }
 ```
 
 배포 확인:
@@ -343,4 +347,4 @@ Invoke-RestMethod -Uri 'https://letsworkout-nm75.onrender.com/healthz' -TimeoutS
 - 수정 전후 값은 공용 `Workout_Log_Edits`에 먼저 보관한다. 열은 `EditId, Username, LogRow, ChangedAt, Before, After, Action`이다. 수정할 때만 생성하며 사용자별 레거시 탭은 사용하지 않는다.
 - 기록 조회의 `sheetRow`, `rowVersion`은 응답 메타데이터이며 시트 열을 추가하지 않는다. 버전이 달라지면 덮어쓰기를 거절하며, 같은 수정 요청의 재시도는 중복 적용하지 않는다.
 - 기기 대기열 저장 여부, 서버 저장 중, 재시도 대기, 서버 저장 완료를 표시한다. 이상 입력 경고 기능은 추가하지 않았다.
-- 추가 프론트 코드: `src/main/resources/static/workout-history.js`. 추가 검증: `tests/test_log_edits.py`, `node tests/test_workout_history_frontend.js`.
+- 기록 조회 코드는 `src/main/resources/static/js/history.js`, 기록 편집 코드는 `src/main/resources/static/js/history-editor.js`에 있다. 추가 검증: `tests/test_log_edits.py`, `node tests/test_workout_history_frontend.js`.
