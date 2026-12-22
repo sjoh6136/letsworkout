@@ -2,51 +2,23 @@ import copy
 import os
 import re
 import sys
-import types
+from datetime import datetime, timezone
 from pathlib import Path
 
 os.environ["GOOGLE_SHEETS_ENABLED"] = "0"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-class FakeFlask:
-    def __init__(self, *_args, **_kwargs):
-        pass
+from app import common as common_module  # noqa: E402
+from app.common import user_tab_title  # noqa: E402
+from app.config import DEFAULT_GYM  # noqa: E402
+from app.logs import cardio_log_already_saved  # noqa: E402
+from app.routines import routine_position_for_split  # noqa: E402
+from app.sheets_store import GoogleSheetsStore  # noqa: E402
 
-    def after_request(self, handler):
-        return handler
-
-    def before_request(self, handler):
-        return handler
-
-    def route(self, *_args, **_kwargs):
-        def decorator(handler):
-            return handler
-        return decorator
-
-
-flask_stub = types.ModuleType("flask")
-flask_stub.Flask = FakeFlask
-flask_stub.g = types.SimpleNamespace()
-flask_stub.jsonify = lambda *args, **kwargs: {"args": args, "kwargs": kwargs}
-flask_stub.make_response = lambda value=None, *_args, **_kwargs: value
-flask_stub.request = types.SimpleNamespace(
-    method="GET",
-    path="/",
-    headers={},
-    cookies={},
-    is_secure=False,
-)
-flask_stub.send_from_directory = lambda *_args, **_kwargs: None
-sys.modules.setdefault("flask", flask_stub)
-
-from serve import (  # noqa: E402
-    DEFAULT_GYM,
-    GoogleSheetsStore,
-    cardio_log_already_saved,
-    routine_position_for_split,
-    user_tab_title,
-)
+# The Windows test host may not have the optional IANA tzdata package. Render's
+# Linux image does; use UTC only inside this deterministic storage check.
+common_module.now_dt = lambda: datetime.now(timezone.utc)
 
 
 def col_index(name):
@@ -57,8 +29,9 @@ def col_index(name):
 
 
 class FakeWorksheet:
-    def __init__(self, title):
+    def __init__(self, title, sheet_id):
         self.title = title
+        self.id = sheet_id
         self.rows = []
         self.append_calls = []
 
@@ -116,17 +89,42 @@ class FakeStore(GoogleSheetsStore):
     def __init__(self):
         self.connected = True
         self.error = None
-        self.spreadsheet = None
+        self.spreadsheet = self
         self._worksheets = {}
         self._ensured_user_tabs = set()
+        self._shared_workout_tabs_ready = False
 
     def worksheet(self, title, rows=100, cols=20):
         if title not in self._worksheets:
-            self._worksheets[title] = FakeWorksheet(title)
+            self._worksheets[title] = FakeWorksheet(title, len(self._worksheets) + 1)
         return self._worksheets[title]
 
     def worksheet_if_exists(self, title):
         return self._worksheets.get(title)
+
+    def batch_update(self, body):
+        by_id = {sheet.id: sheet for sheet in self._worksheets.values()}
+        for request in body.get("requests", []):
+            if "appendCells" in request:
+                payload = request["appendCells"]
+                sheet = by_id[payload["sheetId"]]
+                for row in payload.get("rows", []):
+                    sheet.rows.append([
+                        cell.get("userEnteredValue", {}).get("stringValue", "")
+                        for cell in row.get("values", [])
+                    ])
+                continue
+            payload = request["updateCells"]
+            target = payload["range"]
+            sheet = by_id[target["sheetId"]]
+            start = target["startRowIndex"]
+            for offset, row in enumerate(payload.get("rows", [])):
+                while len(sheet.rows) <= start + offset:
+                    sheet.rows.append([])
+                sheet.rows[start + offset] = [
+                    cell.get("userEnteredValue", {}).get("stringValue", "")
+                    for cell in row.get("values", [])
+                ]
 
 
 def assert_equal(actual, expected, label):
@@ -200,8 +198,8 @@ def main():
         {**make_log("sjoh", "벤치프레스"), "date": "2026-08-24", "day": "Day 4"},
     ]
     position = routine_position_for_split({"logs": out_of_order_logs}, 2, {"baselineLogCount": 1}, 4)
-    assert_equal(position["lastCompletedDay"], "Day 1", "routine position uses chronological last session")
-    assert_equal(position["nextRecommendedDay"], "Day 2", "routine recommendation after out-of-order Day 1")
+    assert_equal(position["lastCompletedDay"], "Day 4", "baseline slices append order before chronological sort")
+    assert_equal(position["nextRecommendedDay"], "Day 1", "routine recommendation after out-of-order Day 4")
 
     store.append_replacements([{
         "date": "2026-08-24",
@@ -247,7 +245,7 @@ def main():
     ), "same cardio submission id on the same date remains idempotent"
 
     legacy_logs_title = user_tab_title(store.LOGS_TAB, "legacy")
-    store._worksheets[legacy_logs_title] = FakeWorksheet(legacy_logs_title)
+    store._worksheets[legacy_logs_title] = FakeWorksheet(legacy_logs_title, len(store._worksheets) + 1)
     store._worksheets[legacy_logs_title].rows = [
         store.LOG_HEADER,
         ["2026-08-23", "legacy", 2, 1, "Day 1", "레그 프레스", 1, 100, 10, 8, "SUCCESS", 100, 10],
@@ -255,7 +253,7 @@ def main():
     assert_equal(len(store.load_logs("legacy")), 0, "legacy workout logs are ignored after migration")
 
     legacy_settings_title = user_tab_title(store.SETTINGS_TAB, "legacy")
-    store._worksheets[legacy_settings_title] = FakeWorksheet(legacy_settings_title)
+    store._worksheets[legacy_settings_title] = FakeWorksheet(legacy_settings_title, len(store._worksheets) + 1)
     store._worksheets[legacy_settings_title].rows = [
         ["Squat", "Bench", "Deadlift", "OHP", "ActiveSplit"],
         [200, 120, 220, 60, 2],

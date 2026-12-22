@@ -1,0 +1,614 @@
+from __future__ import annotations
+
+import copy
+import math
+import re
+
+from progression_choices import choice_succeeded, required_set_logs, session_choice
+
+from .common import *
+from .config import DEFAULT_GYM
+from .logs import *
+from .routines import *
+
+ASSISTED_MACHINE_EXERCISES = {"머신 딥스", "머신 풀업"}
+
+
+def parse_reps_range(reps_range):
+    if not reps_range:
+        return 8, 12
+
+    parts = re.split(r"[~-]", str(reps_range))
+    try:
+        if len(parts) >= 2:
+            return int(parts[0].strip()), int(parts[1].strip())
+        value = int(parts[0].strip())
+        return value, value
+    except (TypeError, ValueError):
+        return 8, 12
+
+
+def clamp_target_reps(value, min_reps, max_reps):
+    if max_reps < min_reps:
+        max_reps = min_reps
+    target = as_int(value, min_reps)
+    return min(max(target, min_reps), max_reps)
+
+
+def active_gym(state):
+    gyms = state.get("gyms") or []
+    active_id = state.get("activeGymId")
+    for gym in gyms:
+        if gym.get("id") == active_id:
+            return gym
+    return gyms[0] if gyms else copy.deepcopy(DEFAULT_GYM)
+
+
+def exercise_equipment_profile(name):
+    definitions = load_exercise_definitions()
+    return definitions.get("equipmentProfiles", {}).get((name or "").strip(), {})
+
+
+def is_dumbbell_exercise(name):
+    profile = exercise_equipment_profile(name)
+    if profile:
+        return profile.get("equipmentType") == "free_weight" and profile.get("loadType") == "dumbbell"
+    lower = (name or "").strip().lower()
+    return lower in {"고블릿 스쿼트", "해머 컬"} or "덤벨" in lower or "dumbbell" in lower or "db" in lower
+
+
+def is_bodyweight_exercise(name):
+    # These exercises record added load, not the user's body weight.
+    profile = exercise_equipment_profile(name)
+    if profile:
+        return profile.get("equipmentType") == "bodyweight" and profile.get("loadType") == "added_weight"
+    return (name or "").strip() in {"체중 풀업", "체중 딥스", "친업"}
+
+
+def is_barbell_exercise(name):
+    profile = exercise_equipment_profile(name)
+    if profile:
+        return profile.get("equipmentType") == "free_weight" and profile.get("loadType") == "barbell"
+    lower = (name or "").lower()
+    if is_dumbbell_exercise(name):
+        return False
+    tokens = ["바벨", "barbell", "벤치프레스", "스쿼트", "데드리프트", "오버헤드 프레스", "ohp"]
+    return any(token in lower for token in tokens)
+
+
+def round_to_step(value, step):
+    if step <= 0:
+        return value
+    return round(math.floor(value / step + 0.5 + 1e-12) * step, 10)
+
+
+def resolve_equipment_weight(exercise_name, target_weight, gym):
+    if target_weight <= 0:
+        return target_weight, False, target_weight
+
+    if is_dumbbell_exercise(exercise_name):
+        interval = as_float(gym.get("dumbbellInterval"), 2.0) or 2.0
+        adjusted = round_to_step(target_weight, interval)
+        return adjusted, adjusted != target_weight, target_weight
+
+    if not is_barbell_exercise(exercise_name):
+        return target_weight, False, target_weight
+
+    bar = as_float(gym.get("barbellWeight"), 20.0)
+    plate_values = gym.get("availablePlates") or DEFAULT_GYM.get("availablePlates", [])
+    plates = [as_float(p) for p in plate_values if as_float(p) > 0]
+    if not plates:
+        return target_weight, False, target_weight
+
+    min_plate = min(plates)
+    adjusted = bar if target_weight <= bar else bar + round_to_step((target_weight - bar) / 2.0, min_plate) * 2.0
+    return adjusted, adjusted != target_weight, target_weight
+
+
+def get_increment(exercise_name):
+    definitions = load_exercise_definitions()
+    name = (exercise_name or "").strip()
+    if name in definitions["large"]:
+        return 5.0
+    if name in definitions["small"]:
+        return 2.5
+
+    lower = name.lower()
+    if any(token in lower for token in ["스쿼트", "squat", "데드리프트", "deadlift", "벤치프레스", "bench", "레그 프레스", "leg press"]):
+        return 5.0
+    return 2.5
+
+
+def is_assisted_machine_exercise(exercise_name):
+    profile = exercise_equipment_profile(exercise_name)
+    if profile:
+        return profile.get("equipmentType") == "machine" and profile.get("loadType") == "assistance"
+    return (exercise_name or "").strip() in ASSISTED_MACHINE_EXERCISES
+
+
+def weight_meets_target(log):
+    weight = as_float(log.get("weight"))
+    target_weight = as_float(log.get("targetWeight"))
+    if is_assisted_machine_exercise(log.get("exercise")):
+        return weight >= 0 and weight <= target_weight + 0.001
+    valid_weight = weight >= 0 if is_bodyweight_exercise(log.get("exercise")) else weight > 0
+    return valid_weight and weight + 0.001 >= target_weight
+
+
+def progression_target_weight(exercise_name, previous_weight, gym=None):
+    increment = get_increment(exercise_name)
+    gym = gym or {}
+    previous_weight = as_float(previous_weight)
+    profile = exercise_equipment_profile(exercise_name)
+    load_type = profile.get("loadType")
+    if is_dumbbell_exercise(exercise_name):
+        step = as_float(gym.get("dumbbellInterval"), 2.0) or 2.0
+        return round(math.ceil((previous_weight + 1e-9) / step) * step, 10)
+    if is_barbell_exercise(exercise_name):
+        plate_values = gym.get("availablePlates") or DEFAULT_GYM.get("availablePlates", [])
+        plates = [as_float(p) for p in plate_values if as_float(p) > 0]
+        if plates:
+            step = min(plates) * 2
+            bar = as_float(gym.get("barbellWeight"), 20.0)
+            desired = previous_weight + increment
+            if desired <= bar:
+                return bar
+            units = math.ceil(((desired - bar) - 1e-9) / step)
+            return round(bar + units * step, 10)
+    elif load_type == "ez_bar" or exercise_name in {"EZ바 컬", "EZ바 스컬크러셔"}:
+        # EZ bars take paired plates, but their bar weight is not configured.
+        plate_values = gym.get("availablePlates") or DEFAULT_GYM.get("availablePlates", [])
+        plates = [as_float(p) for p in plate_values if as_float(p) > 0]
+        if plates:
+            step = min(plates) * 2
+            increment = math.ceil((increment - 1e-9) / step) * step
+    if is_assisted_machine_exercise(exercise_name):
+        return max(0.0, previous_weight - increment)
+    return previous_weight + increment
+
+
+def uniform_performed_session(previous, required_sets, rpe_target, exercise_name=None):
+    """A consistent completed session establishes the user's chosen working load.
+
+    Sheets A-M does not retain checked separately. The finish flow writes RPE 0
+    for unchecked sets, so legacy FAIL rows with positive RPE can still qualify.
+    Explicit unchecked flags always take precedence.
+    """
+    required = required_set_logs(previous, required_sets)
+    if required is None:
+        return False
+    weight = as_float(required[0].get("weight"))
+    reps = as_int(required[0].get("reps"))
+    assisted = is_assisted_machine_exercise(exercise_name or required[0].get("exercise"))
+    allows_zero = assisted or is_bodyweight_exercise(exercise_name or required[0].get("exercise"))
+    if not math.isfinite(weight) or weight < 0 or (weight == 0 and not allows_zero) or reps <= 0:
+        return False
+    return all(
+        as_float(log.get("weight")) == weight and as_int(log.get("reps")) == reps
+        and 0 < as_float(log.get("rpe")) <= rpe_target
+        and (log_checked(log) if "completed" in log or "checked" in log
+             else str(log.get("status", "")).upper() in {"SUCCESS", "FAIL"})
+        for log in required
+    )
+
+
+def progression_session_succeeded(ex, previous):
+    if any(log.get("progressionChoiceMissing") for log in previous or []):
+        return False
+    required = as_int(ex.get("sets"), 1)
+    base_logs = required_set_logs(previous, required)
+    if base_logs is None:
+        return False
+    choice = session_choice(previous)
+    if choice:
+        return choice_succeeded(choice, previous, weight_meets_target)
+    rpe_target = as_float(ex.get("rpeTarget"), 8.0)
+    if uniform_performed_session(base_logs, required, rpe_target, ex.get("name")):
+        return True
+    lo, hi = parse_reps_range(ex.get("repsRange"))
+    reps = clamp_target_reps(max([lo] + [as_int(log.get("targetReps"), lo) for log in base_logs]), lo, hi)
+    weights = [as_float(log.get("targetWeight"), as_float(log.get("weight"))) for log in base_logs]
+    weight = min(weights) if is_assisted_machine_exercise(ex.get("name")) else max(weights)
+    return all(str(log.get("status", "")).upper() != "FAIL" and log_checked(log)
+               and as_int(log.get("reps")) >= reps
+               and weight_meets_target({**log, "exercise": ex.get("name"), "targetWeight": weight})
+               and 0 < as_float(log.get("rpe")) <= rpe_target for log in base_logs)
+
+
+def next_progression_sets(ex, previous, gym):
+    min_reps, max_reps = parse_reps_range(ex.get("repsRange"))
+    required_count = max(1, as_int(ex.get("sets"), 1))
+    base_logs = required_set_logs(previous, required_count)
+    target_source = base_logs or [log for log in previous
+                                  if 1 <= as_int(log.get("setNo"), 0) <= required_count]
+    target_source = target_source or list(previous)
+    choice = session_choice(previous)
+    if choice:
+        weight = choice["weight"]
+        choice_reps = as_int(choice["reps"])
+        range_adjusted = choice_reps < min_reps or choice_reps > max_reps
+        reps = clamp_target_reps(choice_reps, min_reps, max_reps)
+        succeeded = choice_succeeded(choice, previous, weight_meets_target)
+        if succeeded and not range_adjusted:
+            if reps < max_reps:
+                reps += 1
+            else:
+                weight = progression_target_weight(ex.get("name"), weight, gym)
+                reps = min_reps
+        elif ex.get("name") == "덤벨 워킹 런지" and base_logs:
+            last_actual_weight = as_float(base_logs[-1].get("weight"))
+            if math.isfinite(last_actual_weight) and last_actual_weight > 0:
+                weight = last_actual_weight
+        return [dict(setNo=i, weight=weight, reps=reps,
+                     targetWeight=weight, targetReps=reps, rpe=as_float(ex.get("rpeTarget"), 8))
+                for i in range(1, required_count + 1)]
+    rpe_target = as_float(ex.get("rpeTarget"), 8.0)
+    assisted = is_assisted_machine_exercise(ex.get("name"))
+    recorded_target_weights = [
+        as_float(log.get("targetWeight"), as_float(log.get("weight"))) for log in target_source
+    ]
+    target_weight = (
+        min(recorded_target_weights) if assisted else max(recorded_target_weights)
+    ) if recorded_target_weights else as_float(ex.get("defaultWeight"))
+    target_reps = clamp_target_reps(max(
+        [min_reps] + [as_int(log.get("targetReps"), min_reps) for log in target_source]
+    ), min_reps, max_reps)
+    # Walking lunges use the dumbbell actually available in the last set.
+    last_lunge_weight = 0.0
+    if ex.get("name") == "덤벨 워킹 런지" and base_logs:
+        last_lunge_weight = as_float(base_logs[-1].get("weight"))
+        if not math.isfinite(last_lunge_weight) or last_lunge_weight <= 0:
+            last_lunge_weight = 0.0
+    succeeded = progression_session_succeeded(ex, previous)
+    if succeeded:
+        performed_reps = min(as_int(log.get("reps")) for log in base_logs)
+        # Use the weight achieved by every set, preserving one shared target.
+        performed_weights = [as_float(log.get("weight")) for log in base_logs]
+        successful_weight = last_lunge_weight or (max(performed_weights) if assisted else min(performed_weights))
+        if performed_reps < max_reps:
+            next_weight = successful_weight
+            # Below-range performance returns to the minimum, without +1 after clamping.
+            next_reps = clamp_target_reps(performed_reps + 1, min_reps, max_reps)
+        else:
+            next_weight = progression_target_weight(ex.get("name"), successful_weight, gym)
+            next_reps = min_reps
+    else:
+        next_weight = last_lunge_weight or target_weight
+        next_reps = target_reps
+    targets = []
+    for set_no in range(1, required_count + 1):
+        targets.append({"targetWeight": next_weight, "targetReps": next_reps,
+                        "weight": next_weight, "reps": next_reps, "rpe": rpe_target})
+        targets[-1]["setNo"] = set_no
+    return targets
+
+
+def format_weight(value):
+    weight = as_float(value)
+    return f"{weight:g}"
+
+
+def one_rm_for(one_rms, lift_type):
+    if lift_type in {"squat", "bench", "deadlift"}:
+        return as_float(one_rms.get(lift_type), DEFAULT_ONE_RMS[lift_type])
+    return 100.0
+
+
+def latest_exercise_logs(logs, split, exercise_name, day_id=None):
+    # Sheets A-M has no submission ID. Preserve append order and use a set
+    # number restart to distinguish repeated sessions after a Sheets reload.
+    sessions = []
+    last_key = None
+    last_set = 0
+    for log in logs:
+        if (as_int(log.get("split")) != split or log.get("exercise") != exercise_name
+                or (day_id is not None and str(log.get("day") or "") != str(day_id))
+                or not log.get("date")):
+            continue
+        key = (log.get("date"), as_int(log.get("week"), 1), log.get("day"),
+               str(log.get("submissionId") or ""))
+        set_no = as_int(log.get("setNo"), 1)
+        if key != last_key or set_no <= last_set:
+            sessions.append([])
+        sessions[-1].append(log)
+        last_key, last_set = key, set_no
+    sessions = [session for session in sessions
+                if any(log_performed(log) for log in session)]
+    if not sessions:
+        return []
+    return max(enumerate(sessions),
+               key=lambda item: session_order_key(item[1][0], item[0]))[1]
+
+
+def set_succeeded(log, rpe_target=None):
+    target_rpe = as_float(rpe_target if rpe_target is not None else log.get("targetRpe"), 8.0)
+    rpe = as_float(log.get("rpe"))
+    rpe_ok = rpe > 0 and rpe <= target_rpe
+    return (
+        log_checked(log)
+        and weight_meets_target(log)
+        and as_int(log.get("reps")) > 0
+        and as_int(log.get("reps")) >= as_int(log.get("targetReps"))
+        and rpe_ok
+    )
+
+
+def routine_exercise_lookup(routines, split, day_id=None):
+    lookup = {}
+    for day in routines.get(str(split), []):
+        for ex in day.get("exercises", []):
+            lookup[ex.get("name")] = ex
+    for days in routines.values():
+        for day in days:
+            for ex in day.get("exercises", []):
+                lookup.setdefault(ex.get("name"), ex)
+    for day in routines.get(str(split), []):
+        if day.get("id") == day_id:
+            lookup.update({ex.get("name"): ex for ex in day.get("exercises", [])})
+    return lookup
+
+
+def workout_exercise_lookup(routines, split, day_id, replacements=None):
+    exercise_defs = routine_exercise_lookup(routines, split, day_id)
+    # Replacements absent from today keep the original slot's programming.
+    today_names = {ex.get("name") for day in routines.get(str(split), [])
+                   if day.get("id") == day_id for ex in day.get("exercises", [])}
+    for replacement in replacements or []:
+        name = replacement.get("exercise")
+        original = replacement.get("originalExercise")
+        if name not in today_names and original in today_names:
+            exercise_defs[name] = {**exercise_defs[original], "name": name}
+    return exercise_defs
+
+
+def apply_progression(routines, state, progress=None):
+    one_rms = state["oneRms"]
+    logs = state.get("logs", [])
+    gym = active_gym(state)
+    result = copy.deepcopy(routines)
+
+    for split_key, days in result.items():
+        split = as_int(split_key)
+        progression_logs = logs
+        if progress is not None:
+            entry = (progress or {}).get(str(split), {})
+            progression_logs = progression_logs_for_entry(state, split, entry)
+        for day in days:
+            for ex in day.get("exercises", []):
+                name = ex.get("name")
+                min_reps, max_reps = parse_reps_range(ex.get("repsRange"))
+                previous = latest_exercise_logs(progression_logs, split, name, day.get("id"))
+
+                if previous:
+                    previous_sorted = sorted(previous, key=lambda log: as_int(log.get("setNo")))
+                    prev_last = previous_sorted[-1]
+                    ex["progressionSets"] = next_progression_sets(ex, previous_sorted, gym)
+                    target_weight = ex["progressionSets"][0]["targetWeight"]
+                    target_reps = ex["progressionSets"][0]["targetReps"]
+
+                    ex["previousLog"] = {
+                        "date": previous_sorted[0].get("date"),
+                        "weight": prev_last.get("weight"),
+                        "reps": prev_last.get("reps"),
+                        "sets": len(previous_sorted),
+                        "rpe": prev_last.get("rpe"),
+                    }
+                    by_set = {as_int(log.get("setNo")): log for log in previous_sorted}
+                    ex["previousSets"] = [
+                        {"weight": by_set[i].get("weight"), "reps": by_set[i].get("reps")} if i in by_set else None
+                        for i in range(1, as_int(ex.get("sets")) + 1)
+                    ]
+                    if any(log.get("progressionChoiceMissing") for log in previous_sorted):
+                        ex["progressionWarning"] = "과부하 기준 연결 확인 필요"
+                else:
+                    if ex.get("coreLift") and ex.get("coreLiftType"):
+                        target_weight = round_to_step(one_rm_for(one_rms, ex.get("coreLiftType")) * as_float(ex.get("intensity")), 2.5)
+                    else:
+                        target_weight = as_float(ex.get("defaultWeight"))
+                    target_reps = min_reps
+                    ex["previousLog"] = None
+                    ex["previousSets"] = []
+                    ex["progressionSets"] = []
+
+                adjusted, was_adjusted, raw = (target_weight, False, target_weight) if previous else resolve_equipment_weight(name, target_weight, gym)
+                ex["targetWeight"] = adjusted
+                ex["targetReps"] = target_reps
+                ex["plateAdjusted"] = was_adjusted
+                if was_adjusted:
+                    ex["rawTargetWeight"] = raw
+
+    return result
+
+
+def workout_status_payload(state, routines=None, progress=None):
+    active_split = as_int(state["oneRms"].get("activeSplit"), 5)
+    routines = routines or load_routines()
+    routine_days = routines.get(str(active_split), [])
+    routine_day_count = len(routine_days) or active_split
+    progress = normalize_routine_progress(progress or {})
+    active_progress = active_routine_progress(progress, active_split)
+    position = routine_position_for_split(state, active_split, active_progress, routine_day_count)
+
+    return {
+        "sheetsConnected": sheets_connected(),
+        "routineDayCount": routine_day_count,
+        "week": position["week"],
+        "programDay": position["programDay"],
+        "completedSessions": position["completedSessions"],
+        "lastCompletedDay": position["lastCompletedDay"],
+        "nextRecommendedDay": position["nextRecommendedDay"],
+    }
+
+
+def target_muscle(exercise_name):
+    raw_name = (exercise_name or "").strip()
+    definitions = load_exercise_definitions()
+    explicit = definitions["muscleGroups"].get(raw_name)
+    if explicit:
+        return explicit
+
+    name = raw_name.lower()
+    if any(token in name for token in ["벤치프레스", "bench", "체스트", "chest", "플라이", "fly", "크로스오버", "딥스", "dips"]):
+        return "가슴"
+    if any(token in name for token in ["로우", "row", "풀다운", "pulldown", "풀업", "pull-up", "pull up", "랫 풀", "암 풀"]):
+        return "등"
+    if any(token in name for token in ["스쿼트", "squat", "데드리프트", "deadlift", "루마니안", "런지", "레그", "leg", "카프", "calf"]):
+        return "하체"
+    if any(token in name for token in ["오버헤드 프레스", "ohp", "숄더", "shoulder", "레터럴", "lateral", "페이스 풀", "face pull"]):
+        return "어깨"
+    if any(token in name for token in ["컬", "curl", "트라이셉스", "triceps", "푸시다운", "푸쉬다운", "pushdown"]):
+        return "팔"
+    return "기타"
+
+
+def normalize_logs(raw_logs, split, week, day_id, exercise_defs=None, submission_id="", username="", user_id=""):
+    today = today_iso()
+    normalized = []
+    exercise_defs = exercise_defs or {}
+    username = normalize_username(username)
+    for raw in raw_logs or []:
+        log = dict(raw)
+        log["date"] = log.get("date") or today
+        log["submissionId"] = str(log.get("submissionId") or submission_id or "").strip()
+        log["username"] = normalize_username(log.get("username") or username)
+        log["userId"] = str(log.get("userId") or user_id or "").strip()
+        log["split"] = split
+        log["week"] = week
+        log["day"] = day_id
+        log["setNo"] = as_int(log.get("setNo"), 1)
+        log["targetWeight"] = as_float(log.get("targetWeight"))
+        log["weight"] = as_float(log.get("weight"))
+        log["targetReps"] = as_int(log.get("targetReps"))
+        log["reps"] = as_int(log.get("reps"))
+        log["rpe"] = as_float(log.get("rpe"))
+        ex_def = exercise_defs.get(log.get("exercise"), {})
+        if split != 0 and ex_def.get("repsRange"):
+            min_reps, _ = parse_reps_range(ex_def["repsRange"])
+            log["targetReps"] = max(min_reps, log["targetReps"])
+        log["targetRpe"] = as_float(log.get("targetRpe"), as_float(ex_def.get("rpeTarget"), 8.0))
+        log["completed"] = log_checked(log)
+        log["checked"] = log_checked(log)
+        if not log["completed"]:
+            log["rpe"] = 0.0  # A-M reload uses zero RPE to preserve explicit non-completion.
+        log["status"] = "SUCCESS" if set_succeeded(log, log["targetRpe"]) else "FAIL"
+        normalized.append(log)
+    # Keep recommendation benchmarks intact; classify complete adjusted sessions
+    # using the same actual-performance rule as the next routine.
+    groups = {}
+    for log in normalized:
+        groups.setdefault(log.get("exercise"), []).append(log)
+    for name, group in groups.items():
+        ex = exercise_defs.get(name, {})
+        if split != 0 and ex.get("sets") and uniform_performed_session(
+                group, as_int(ex["sets"]), as_float(ex.get("rpeTarget"), 8.0), name):
+            for log in required_set_logs(group, as_int(ex["sets"])) or []:
+                log["status"] = "SUCCESS"
+    return normalized
+
+
+def duplicate_finish_response(logs):
+    return {
+        "status": "SUCCESS",
+        "feedback": "이미 저장된 운동입니다. 중복 저장 없이 처리했습니다.",
+        "sheetsConnected": sheets_connected(),
+        "totalVolume": sum(log["weight"] * log["reps"] for log in logs if log_performed(log)),
+        "completedSets": sum(1 for log in logs if log_performed(log)),
+        "totalSets": len(logs),
+        "progressReport": ["중복 제출이라 같은 운동을 다시 저장하지 않았습니다."],
+        "weeklyMuscleSets": {"가슴": 0, "등": 0, "하체": 0, "어깨": 0, "팔": 0},
+        "duplicate": True,
+    }
+
+
+def free_workout_feedback(logs):
+    weekly_muscle_sets = {"가슴": 0, "등": 0, "하체": 0, "어깨": 0, "팔": 0}
+    for log in logs:
+        if not log_performed(log):
+            continue
+        muscle = target_muscle(log.get("exercise"))
+        if muscle in weekly_muscle_sets:
+            weekly_muscle_sets[muscle] += 1
+
+    completed_sets = sum(1 for log in logs if log_performed(log))
+    return {
+        "status": "SUCCESS" if completed_sets else "FAIL",
+        "feedback": "자유운동 기록을 저장했습니다.",
+        "sheetsConnected": sheets_connected(),
+        "totalVolume": sum(log["weight"] * log["reps"] for log in logs if log_performed(log)),
+        "completedSets": completed_sets,
+        "totalSets": len(logs),
+        "progressReport": ["자유운동은 루틴 진행도와 과부하 목표를 변경하지 않습니다."],
+        "weeklyMuscleSets": weekly_muscle_sets,
+    }
+
+
+def evaluate_and_update(state, logs, split, week, day_id, routines=None, exercise_defs=None, baseline_log_count=0):
+    routines = routines or load_routines()
+    exercise_defs = exercise_defs if exercise_defs is not None else routine_exercise_lookup(routines, split, day_id)
+
+    logs_by_exercise = {}
+    for log in logs:
+        logs_by_exercise.setdefault(log.get("exercise"), []).append(log)
+
+    progress_report = []
+    all_sets_success = True
+    has_failure = False
+    total_rpe = 0.0
+    rpe_count = 0
+
+    for exercise_name, ex_logs in logs_by_exercise.items():
+        ex_def = exercise_defs.get(exercise_name, {})
+        rpe_target = as_float(ex_def.get("rpeTarget"), 8.5)
+        base_logs = required_set_logs(ex_logs, max(1, as_int(ex_def.get("sets"), 1))) or []
+        ex_all_success = progression_session_succeeded({**ex_def, "name": exercise_name}, ex_logs)
+
+        if not ex_all_success:
+            all_sets_success = False
+        if not base_logs:
+            has_failure = True
+
+        for log in base_logs:
+            if log["status"] != "SUCCESS":
+                has_failure = True
+        for log in ex_logs:
+            if log["rpe"] > 0:
+                total_rpe += log["rpe"]
+                rpe_count += 1
+
+        targets = next_progression_sets({**ex_def, "name": exercise_name}, sorted(ex_logs, key=lambda log: as_int(log.get("setNo"))), active_gym(state))
+        summary = " / ".join(f"{format_weight(target['targetWeight'])}kg × {target['targetReps']}회" for target in targets)
+        progress_report.append(f"{'🔼' if ex_all_success else '❄️'} {exercise_name}: 다음 목표 {summary}")
+
+    avg_rpe = total_rpe / rpe_count if rpe_count else 0.0
+
+    if has_failure:
+        status = "FAIL"
+        feedback = f"⚠️ 목표를 채우지 못한 세트가 있습니다. 평균 RPE는 {avg_rpe:.1f}입니다. 종목별 다음 목표를 확인해주세요."
+    else:
+        status = "SUCCESS"
+        if all_sets_success:
+            feedback = "🎉 수행과 RPE 기준을 만족했습니다. 실제 기록을 다음 목표에 반영했습니다."
+        else:
+            feedback = "훈련을 저장했습니다."
+
+    # Reset stores a count of this split's existing rows, not a calendar cutoff.
+    # Slice append order so restarting on the same day also excludes the old cycle.
+    prior_split_logs = [log for log in state.get("logs", []) if as_int(log.get("split")) == split]
+    updated_logs = prior_split_logs[max(0, as_int(baseline_log_count)):] + logs
+    weekly_muscle_sets = {"가슴": 0, "등": 0, "하체": 0, "어깨": 0, "팔": 0}
+    for log in updated_logs:
+        if log.get("split") == split and log.get("week") == week and log_performed(log):
+            muscle = target_muscle(log.get("exercise"))
+            if muscle in weekly_muscle_sets:
+                weekly_muscle_sets[muscle] += 1
+
+    return {
+        "status": status,
+        "feedback": feedback,
+        "sheetsConnected": sheets_connected(),
+        "totalVolume": sum(log["weight"] * log["reps"] for log in logs if log_performed(log)),
+        "completedSets": sum(1 for log in logs if log_performed(log)),
+        "totalSets": len(logs),
+        "progressReport": progress_report,
+        "weeklyMuscleSets": weekly_muscle_sets,
+    }

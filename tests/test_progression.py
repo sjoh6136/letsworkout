@@ -7,9 +7,9 @@ import unittest
 from datetime import datetime
 from progression_choices import session_choice, choice_succeeded, required_set_logs
 from pathlib import Path
+from backend_source import SOURCE
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ast.parse((ROOT / "serve.py").read_text(encoding="utf-8-sig"))
 FUNCTIONS = {"progression_session_succeeded", "uniform_performed_session", "as_float", "as_int", "sheet_bool", "parse_reps_range", "clamp_target_reps",
              "active_gym", "exercise_equipment_profile", "is_dumbbell_exercise", "is_bodyweight_exercise", "is_barbell_exercise", "round_to_step", "resolve_equipment_weight",
              "get_increment", "is_assisted_machine_exercise", "weight_meets_target",

@@ -7,6 +7,7 @@ from pathlib import Path
 from progression_choices import (TAB, HEADER, SCHEMA_SUBMISSION_ID, atomic_save,
                                  attach_choices, load_choices, validate_choices)
 from test_progression import NS
+from backend_source import SOURCE
 from workout_log_edits import edited_row
 
 
@@ -182,7 +183,7 @@ class ChoicesTests(unittest.TestCase):
         print(f" choices benchmark: 12 exercises/36 rows, 1 read + 1 write, local {elapsed:.2f}ms")
 
     def test_finish_handler_saves_new_basis_and_retries_without_duplicate(self):
-        source = ast.parse((Path(__file__).resolve().parents[1] / "serve.py").read_text(encoding="utf-8-sig"))
+        source = SOURCE
         names = {"finish_with_progression_choices", "make_submission_record", "remember_submission",
                  "state_has_submission", "evaluate_and_update", "format_weight", "duplicate_finish_response"}
         store = FakeStore()

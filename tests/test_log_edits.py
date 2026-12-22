@@ -2,6 +2,7 @@ import ast
 from pathlib import Path
 import copy
 import unittest
+from backend_source import SOURCE
 from workout_log_edits import edit_saved_log, edited_row, row_version, EditConflict
 
 ROW = ["2026-10-01", "alice", "2", "1", "Day 3", "힙 어브덕션", "1", "38.5", "12", "8", "SUCCESS", "38.5", "12"]
@@ -91,7 +92,7 @@ class LogEditTests(unittest.TestCase):
         self.assertEqual(edited_row(ROW,{**CHANGES,"completed":False})[10], "FAIL")
         self.assertEqual(edited_row(ROW,{**CHANGES,"reps":5})[10], "FAIL")
     def test_log_references_keep_physical_rows_when_filtering_users(self):
-        tree=ast.parse((Path(__file__).resolve().parents[1]/"serve.py").read_text(encoding="utf-8-sig"))
+        tree=SOURCE
         cls=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="GoogleSheetsStore")
         method=next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=="load_logs")
         scope={"row_version":row_version,"normalize_username":lambda x:str(x).lower()}

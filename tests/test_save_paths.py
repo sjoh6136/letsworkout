@@ -10,9 +10,9 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 from pathlib import Path
+from backend_source import SOURCE, SOURCE_TEXT
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ast.parse((ROOT / "serve.py").read_text(encoding="utf-8-sig"))
 store_class = next(n for n in SOURCE.body if isinstance(n, ast.ClassDef) and n.name == "GoogleSheetsStore")
 selected = [n for n in store_class.body if isinstance(n, ast.Assign) or
             isinstance(n, ast.FunctionDef) and n.name in {"worksheet", "ensure_shared_workout_tabs", "ensure_user_tabs", "sheet_actor",
@@ -30,7 +30,7 @@ exec(compile(ast.fix_missing_locations(ast.Module(body=[ast.ClassDef(name="Store
 
 class SavePathsTests(unittest.TestCase):
     def test_workout_finish_rejects_zero_performed_sets_before_persistence(self):
-        source_text = (ROOT / "serve.py").read_text(encoding="utf-8-sig")
+        source_text = SOURCE_TEXT
         node = next(n for n in SOURCE.body if isinstance(n, ast.FunctionDef) and n.name == "workout_finish")
         route_source = ast.get_source_segment(source_text, node)
         self.assertIn("if not any(log_performed(log) for log in raw_logs)", route_source)
@@ -244,7 +244,7 @@ class SavePathsTests(unittest.TestCase):
         self.assertEqual(captured[1]["3"]["updatedAt"], "")
 
     def test_routine_progress_api_requires_client_revision(self):
-        source_text = (ROOT / "serve.py").read_text(encoding="utf-8-sig")
+        source_text = SOURCE_TEXT
         payload_node = next(n for n in SOURCE.body if isinstance(n, ast.FunctionDef)
                             and n.name == "routine_progress_payload")
         self.assertIn('"updatedAt": entry.get("updatedAt", "")',
@@ -535,13 +535,13 @@ class SavePathsTests(unittest.TestCase):
 
     def test_user_state_never_falls_back_to_shared_state_file(self):
         node=next(n for n in SOURCE.body if isinstance(n,ast.FunctionDef) and n.name=="load_file_state")
-        source=ast.get_source_segment((ROOT / "serve.py").read_text(encoding="utf-8-sig"),node)
+        source=ast.get_source_segment(SOURCE_TEXT,node)
         self.assertNotIn("load_json(STATE_FILE",source)
         self.assertIn('if normalize_username(username):',source)
 
     def test_registration_persists_user_before_session(self):
         node=next(n for n in SOURCE.body if isinstance(n,ast.FunctionDef) and n.name=="append_auth_user_and_session")
-        source=ast.get_source_segment((ROOT / "serve.py").read_text(encoding="utf-8-sig"),node)
+        source=ast.get_source_segment(SOURCE_TEXT,node)
         self.assertLess(source.index("store.append_user(user)"),source.index("store.append_session(session)"))
 
     def test_off_and_failed_sets_count_as_performed_without_progression(self):

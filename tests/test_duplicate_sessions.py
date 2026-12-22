@@ -1,8 +1,7 @@
 import ast
 import unittest
-from pathlib import Path
+from backend_source import SOURCE as source
 
-source = ast.parse((Path(__file__).resolve().parents[1] / "serve.py").read_text(encoding="utf-8-sig"))
 names = {"as_int", "as_float", "log_duplicate_key", "workout_logs_already_saved"}
 ns = {}
 exec(compile(ast.Module(body=[n for n in source.body if isinstance(n, ast.FunctionDef)
