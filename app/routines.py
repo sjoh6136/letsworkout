@@ -70,6 +70,11 @@ def load_exercise_definitions():
             for name, muscle in (definitions.get("muscle_groups") or {}).items()
             if str(name).strip() and str(muscle).strip()
         },
+        "aliases": {
+            str(alias).strip(): str(canonical).strip()
+            for alias, canonical in (definitions.get("aliases") or {}).items()
+            if str(alias).strip() and str(canonical).strip()
+        },
     }
     return _EXERCISE_DEFINITIONS_CACHE
 

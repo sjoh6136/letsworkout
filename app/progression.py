@@ -12,6 +12,87 @@ from .logs import *
 from .routines import *
 
 ASSISTED_MACHINE_EXERCISES = {"머신 딥스", "머신 풀업"}
+DUMBBELL_ISOLATION_JUMP_RATIO = 0.15
+DUMBBELL_ISOLATION_REP_EXTENSION = 3
+SESSION_GAP_DAYS = 14
+
+
+def canonical_exercise_name(exercise_name):
+    """Resolve an approved alias to its representative name for lookups only."""
+    name = str(exercise_name or "").strip()
+    if not name:
+        return name
+    aliases = load_exercise_definitions().get("aliases") or {}
+    return str(aliases.get(name, name)).strip()
+
+
+def is_dumbbell_isolation_exercise(exercise_name):
+    if not is_dumbbell_exercise(exercise_name):
+        return False
+    definitions = load_exercise_definitions()
+    name = str(exercise_name or "").strip()
+    canonical = canonical_exercise_name(name)
+    small = definitions.get("small") or set()
+    return name in small or canonical in small
+
+
+def dumbbell_isolation_extension(exercise_name, weight, min_reps, max_reps, gym):
+    """Extend the rep ceiling when the next dumbbell step jumps >= 15%."""
+    if not is_dumbbell_isolation_exercise(exercise_name):
+        return None
+    weight = as_float(weight)
+    if weight <= 0:
+        return None
+    next_weight = progression_target_weight(exercise_name, weight, gym)
+    if next_weight <= weight:
+        return None
+    if (next_weight - weight) / weight < DUMBBELL_ISOLATION_JUMP_RATIO - 1e-9:
+        return None
+    return max_reps + DUMBBELL_ISOLATION_REP_EXTENSION
+
+
+def next_progression_after_success(exercise_name, weight, reps, min_reps, max_reps, gym):
+    """Double progression with a dumbbell-isolation jump guard.
+
+    Returns (next_weight, next_reps, extended_ceiling, jump_percent).
+    """
+    extended = dumbbell_isolation_extension(exercise_name, weight, min_reps, max_reps, gym)
+    ceiling = extended or max_reps
+    candidate = progression_target_weight(exercise_name, weight, gym)
+    jump_percent = (round((candidate - weight) / as_float(weight) * 100)
+                    if weight > 0 and candidate > weight else None)
+    if reps < ceiling:
+        return weight, clamp_target_reps(reps + 1, min_reps, ceiling), extended, jump_percent
+    return candidate, min_reps, extended, jump_percent
+
+
+def session_gap_days(previous, as_of=None):
+    if not previous:
+        return None
+    dates = []
+    for log in previous:
+        raw = str((log or {}).get("date") or "")[:10]
+        try:
+            dates.append(datetime.strptime(raw, "%Y-%m-%d").date())
+        except ValueError:
+            continue
+    if not dates:
+        return None
+    try:
+        today = datetime.strptime(str(as_of or today_iso())[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    days = (today - max(dates)).days
+    return days if days >= 0 else None
+
+
+def return_weight_suggestion(exercise_name, previous_weight, gym):
+    """A proposed easier return-session weight; never applied automatically."""
+    weight = as_float(previous_weight)
+    if weight <= 0:
+        return 0.0
+    raw = weight * 1.1 if is_assisted_machine_exercise(exercise_name) else weight * 0.9
+    return resolve_equipment_weight(exercise_name, raw, gym or {})[0]
 
 
 def parse_reps_range(reps_range):
@@ -46,7 +127,9 @@ def active_gym(state):
 
 def exercise_equipment_profile(name):
     definitions = load_exercise_definitions()
-    return definitions.get("equipmentProfiles", {}).get((name or "").strip(), {})
+    profiles = definitions.get("equipmentProfiles", {})
+    clean = (name or "").strip()
+    return profiles.get(clean) or profiles.get(canonical_exercise_name(clean), {})
 
 
 def is_dumbbell_exercise(name):
@@ -108,9 +191,10 @@ def resolve_equipment_weight(exercise_name, target_weight, gym):
 def get_increment(exercise_name):
     definitions = load_exercise_definitions()
     name = (exercise_name or "").strip()
-    if name in definitions["large"]:
+    canonical = canonical_exercise_name(name)
+    if name in definitions["large"] or canonical in definitions["large"]:
         return 5.0
-    if name in definitions["small"]:
+    if name in definitions["small"] or canonical in definitions["small"]:
         return 2.5
 
     lower = name.lower()
@@ -222,6 +306,7 @@ def next_progression_sets(ex, previous, gym):
     target_source = base_logs or [log for log in previous
                                   if 1 <= as_int(log.get("setNo"), 0) <= required_count]
     target_source = target_source or list(previous)
+    rpe_target = as_float(ex.get("rpeTarget"), 8.0)
     choice = session_choice(previous)
     if choice:
         weight = choice["weight"]
@@ -229,20 +314,20 @@ def next_progression_sets(ex, previous, gym):
         range_adjusted = choice_reps < min_reps or choice_reps > max_reps
         reps = clamp_target_reps(choice_reps, min_reps, max_reps)
         succeeded = choice_succeeded(choice, previous, weight_meets_target)
+        reason = "다음 루틴 반영 OFF 또는 기준 미달 · RPE 초과 → 목표 유지"
+        return_basis = choice["weight"]
         if succeeded and not range_adjusted:
-            if reps < max_reps:
-                reps += 1
-            else:
-                weight = progression_target_weight(ex.get("name"), weight, gym)
-                reps = min_reps
+            weight, reps, extended, jump_percent = next_progression_after_success(
+                ex.get("name"), choice["weight"], reps, min_reps, max_reps, gym)
+            reason = _progression_reason(
+                ex.get("name"), as_int(choice["reps"]), choice["weight"], weight,
+                extended, max_reps, jump_percent)
         elif ex.get("name") == "덤벨 워킹 런지" and base_logs:
             last_actual_weight = as_float(base_logs[-1].get("weight"))
             if math.isfinite(last_actual_weight) and last_actual_weight > 0:
                 weight = last_actual_weight
-        return [dict(setNo=i, weight=weight, reps=reps,
-                     targetWeight=weight, targetReps=reps, rpe=as_float(ex.get("rpeTarget"), 8))
-                for i in range(1, required_count + 1)]
-    rpe_target = as_float(ex.get("rpeTarget"), 8.0)
+        return _progression_targets(ex, weight, reps, rpe_target, required_count,
+                                    reason, previous, return_basis, gym)
     assisted = is_assisted_machine_exercise(ex.get("name"))
     recorded_target_weights = [
         as_float(log.get("targetWeight"), as_float(log.get("weight"))) for log in target_source
@@ -260,27 +345,61 @@ def next_progression_sets(ex, previous, gym):
         if not math.isfinite(last_lunge_weight) or last_lunge_weight <= 0:
             last_lunge_weight = 0.0
     succeeded = progression_session_succeeded(ex, previous)
+    reason = "전 세트 목표 미달 또는 RPE 초과 → 목표 유지"
+    return_basis = target_weight
     if succeeded:
         performed_reps = min(as_int(log.get("reps")) for log in base_logs)
         # Use the weight achieved by every set, preserving one shared target.
         performed_weights = [as_float(log.get("weight")) for log in base_logs]
         successful_weight = last_lunge_weight or (max(performed_weights) if assisted else min(performed_weights))
-        if performed_reps < max_reps:
-            next_weight = successful_weight
-            # Below-range performance returns to the minimum, without +1 after clamping.
-            next_reps = clamp_target_reps(performed_reps + 1, min_reps, max_reps)
-        else:
-            next_weight = progression_target_weight(ex.get("name"), successful_weight, gym)
-            next_reps = min_reps
+        return_basis = successful_weight
+        next_weight, next_reps, extended, jump_percent = next_progression_after_success(
+            ex.get("name"), successful_weight, performed_reps, min_reps, max_reps, gym)
+        reason = _progression_reason(
+            ex.get("name"), performed_reps, successful_weight, next_weight,
+            extended, max_reps, jump_percent)
     else:
         next_weight = last_lunge_weight or target_weight
         next_reps = target_reps
-    targets = []
-    for set_no in range(1, required_count + 1):
-        targets.append({"targetWeight": next_weight, "targetReps": next_reps,
-                        "weight": next_weight, "reps": next_reps, "rpe": rpe_target})
-        targets[-1]["setNo"] = set_no
-    return targets
+    return _progression_targets(ex, next_weight, next_reps, rpe_target, required_count,
+                                reason, previous, return_basis, gym)
+
+
+def _progression_reason(exercise_name, achieved_reps, previous_weight, next_weight,
+                        extended, max_reps, jump_percent):
+    if next_weight != previous_weight:
+        verb = "보조 감소" if is_assisted_machine_exercise(exercise_name) else "증량"
+        if extended:
+            return (f"반복 상한 {extended}회 달성 · RPE 기준 충족 "
+                    f"→ {verb} {format_weight(previous_weight)}→{format_weight(next_weight)}kg")
+        return (f"전 세트 {achieved_reps}회 달성 · RPE 기준 충족 "
+                f"→ {verb} {format_weight(previous_weight)}→{format_weight(next_weight)}kg")
+    if extended:
+        return (f"전 세트 {achieved_reps}회 달성 · RPE 기준 충족 · 덤벨 간격 +{jump_percent}% "
+                f"→ {format_weight(next_weight)}kg 유지, 반복 상한 {max_reps}→{extended}회")
+    return f"전 세트 {achieved_reps}회 달성 · RPE 기준 충족 → 반복 +1"
+
+
+def _progression_targets(ex, weight, reps, rpe_target, required_count, reason,
+                         previous, return_basis, gym):
+    gap_days = session_gap_days(previous, today_iso())
+    extra = {}
+    if gap_days is not None and gap_days >= SESSION_GAP_DAYS:
+        suggested = return_weight_suggestion(ex.get("name"), return_basis, gym)
+        reason = (f"{gap_days}일 공백 → 복귀 첫 세션은 이전 무게 유지 또는 "
+                  f"90%({format_weight(suggested)}kg) 제안 · {reason}")
+        extra = {
+            "progressionGapDays": gap_days,
+            "progressionReturnSuggestion": {
+                "gapDays": gap_days,
+                "suggestedWeight": suggested,
+                "message": "14일 이상 공백 → 복귀 첫 세션은 이전 무게 유지 또는 90% 감량을 제안합니다.",
+            },
+        }
+    return [dict(setNo=set_no, weight=weight, reps=reps,
+                 targetWeight=weight, targetReps=reps, rpe=rpe_target,
+                 progressionReason=reason, **extra)
+            for set_no in range(1, required_count + 1)]
 
 
 def format_weight(value):
@@ -300,8 +419,10 @@ def latest_exercise_logs(logs, split, exercise_name, day_id=None):
     sessions = []
     last_key = None
     last_set = 0
+    target_name = canonical_exercise_name(exercise_name)
     for log in logs:
-        if (as_int(log.get("split")) != split or log.get("exercise") != exercise_name
+        if (as_int(log.get("split")) != split
+                or canonical_exercise_name(log.get("exercise")) != target_name
                 or (day_id is not None and str(log.get("day") or "") != str(day_id))
                 or not log.get("date")):
             continue
@@ -385,6 +506,10 @@ def apply_progression(routines, state, progress=None):
                     ex["progressionSets"] = next_progression_sets(ex, previous_sorted, gym)
                     target_weight = ex["progressionSets"][0]["targetWeight"]
                     target_reps = ex["progressionSets"][0]["targetReps"]
+                    ex["progressionReason"] = ex["progressionSets"][0].get("progressionReason", "")
+                    if "progressionGapDays" in ex["progressionSets"][0]:
+                        ex["progressionGapDays"] = ex["progressionSets"][0]["progressionGapDays"]
+                        ex["progressionReturnSuggestion"] = ex["progressionSets"][0]["progressionReturnSuggestion"]
 
                     ex["previousLog"] = {
                         "date": previous_sorted[0].get("date"),
@@ -443,7 +568,8 @@ def workout_status_payload(state, routines=None, progress=None):
 def target_muscle(exercise_name):
     raw_name = (exercise_name or "").strip()
     definitions = load_exercise_definitions()
-    explicit = definitions["muscleGroups"].get(raw_name)
+    muscle_groups = definitions.get("muscleGroups", {})
+    explicit = muscle_groups.get(raw_name) or muscle_groups.get(canonical_exercise_name(raw_name))
     if explicit:
         return explicit
 
