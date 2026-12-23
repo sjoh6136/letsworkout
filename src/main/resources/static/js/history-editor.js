@@ -15,12 +15,14 @@ function showWorkoutSaveState(message, completed = false) {
 function describeProgression(ex, dayId) {
     const previous = latestExerciseSessionLogs(ex.name, dayId);
     if (!previous.length) return "이 운동일의 이전 기록 없음 · 루틴 기본값과 설정한 1RM/장비 기준 목표입니다.";
+    const fullReason = String(ex.progressionReason || "").trim();
+    const withFullReason = text => fullReason ? `${fullReason}\n${text}` : text;
     const selected = nextChoiceTarget(ex, previous);
     if (selected) {
         const choice = previous[0].progressionChoice;
         const reason = choice.mode === "off" ? "오늘만 변경 · 원래 목표 유지"
             : selected.success ? "기준 달성 · 다음 단계로 증가" : "기준 미달 · 같은 기준 재도전";
-        return `이전 수행 ${summarizeSessionLogs(previous)}\n${reason}\n다음 ${formatKg(selected.weight)}kg × ${selected.reps}회`;
+        return withFullReason(`이전 수행 ${summarizeSessionLogs(previous)}\n${reason}\n다음 ${formatKg(selected.weight)}kg × ${selected.reps}회`);
     }
     const [minReps, maxReps] = parseRepsRangeFrontend(ex.repsRange);
     const weights = previous.map(log => Number(log.targetWeight ?? log.weight) || 0);
@@ -53,10 +55,11 @@ function describeProgression(ex, dayId) {
             : "모든 세트 성공 → 모든 세트에서 수행한 중량 기준, 목표 1회 증가";
     } else {
         reason = isAssistedMachineExercise(ex.name)
-            ? `최대 반복으로 모든 세트 성공 → 보조중량 감소, ${minReps}회부터 시작`
+            ? (weight <= 0 ? `보조 0kg 하한 → 루틴 상한 ${maxReps}회 유지`
+                : `최대 반복으로 모든 세트 성공 → 보조중량 감소, ${minReps}회부터 시작`)
             : `최대 반복으로 모든 세트 성공 → 중량 증가, ${minReps}회부터 시작`;
     }
-    return `${actual}\n${target}\n${reason}`;
+    return withFullReason(`${actual}\n${target}\n${reason}`);
 }
 
 function openSavedLogEditor(sheetRow) {

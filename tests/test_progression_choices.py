@@ -211,6 +211,114 @@ class ChoicesTests(unittest.TestCase):
         self.assertTrue(result["duplicate"])
         self.assertEqual(len(state["logs"]), 3)
 
+    def test_finish_handler_rejects_dumbbell_reps_above_routine_range(self):
+        names = {"finish_with_progression_choices", "make_submission_record", "remember_submission",
+                 "state_has_submission", "evaluate_and_update", "format_weight", "duplicate_finish_response"}
+        store = FakeStore()
+        store.connected = True
+        ns = dict(NS)
+        ns.update(time=time, jsonify=lambda value: value, now_iso=lambda: "now",
+                  canonical_session_started_at=lambda value, fallback="": value or fallback or "now",
+                  validate_choices=validate_choices, atomic_save=atomic_save,
+                  sheets_store=lambda: store, sheets_connected=lambda: True,
+                  target_muscle=lambda name: "팔", save_state=lambda *args, **kwargs: None,
+                  invalidate_state_cache=lambda username: None)
+        exec(compile(ast.Module(body=[n for n in SOURCE.body if isinstance(n, ast.FunctionDef)
+                                     and n.name in names], type_ignores=[]), "finish", "exec"), ns)
+        ex = dict(name="덤벨 컬", sets=3, repsRange="8-12", rpeTarget=8)
+        for reps, accepted in ((12, True), (13, False), (16, False)):
+            choice = dict(mode="on", originalWeight=8, originalReps=8, weight=8, reps=reps)
+            logs = [dict(username="alice", date="2026-10-29", split=2, week=1, day="Day 2",
+                         exercise="덤벨 컬", setNo=i, weight=8, reps=reps, rpe=8, completed=True,
+                         targetWeight=8, targetReps=8, status="SUCCESS") for i in range(1, 4)]
+            state = {"logs": [], "gyms": []}
+            body = {"submissionId": f"session-ext-{reps}",
+                    "progressionChoices": {"덤벨 컬": choice}}
+            args = (body, state, logs, [], {"덤벨 컬": ex}, {"2": []}, "alice", "", time.perf_counter())
+            result = ns["finish_with_progression_choices"](*args)
+            if accepted:
+                self.assertTrue(result["progressionChoicesSaved"])
+                self.assertEqual(result["status"], "SUCCESS")
+            else:
+                self.assertEqual(result[1], 400)
+                self.assertIn("8–12회", result[0]["error"])
+    def finish_namespace(self, store):
+        names = {"finish_with_progression_choices", "make_submission_record", "remember_submission",
+                 "state_has_submission", "evaluate_and_update", "format_weight", "duplicate_finish_response"}
+        ns = dict(NS)
+        ns.update(time=time, jsonify=lambda value: value, now_iso=lambda: "now",
+                  canonical_session_started_at=lambda value, fallback="": value or fallback or "now",
+                  validate_choices=validate_choices, atomic_save=atomic_save,
+                  sheets_store=lambda: store, sheets_connected=lambda: True,
+                  target_muscle=lambda name: "팔", save_state=lambda *args, **kwargs: None,
+                  invalidate_state_cache=lambda username: None)
+        exec(compile(ast.Module(body=[n for n in SOURCE.body if isinstance(n, ast.FunctionDef)
+                                     and n.name in names], type_ignores=[]), "finish", "exec"), ns)
+        return ns
+
+    def test_finish_handler_saves_reclamped_locked_dumbbell_weight_change(self):
+        store = FakeStore()
+        store.connected = True
+        ns = self.finish_namespace(store)
+        ex = dict(name="덤벨 컬", sets=3, repsRange="10-12", rpeTarget=8)
+
+        def attempt(submission_id, choice_reps, log_reps):
+            choice = dict(mode="on", originalWeight=12, originalReps=15,
+                          weight=14, reps=choice_reps)
+            logs = [dict(username="alice", date="2026-10-29", split=2, week=1, day="Day 2",
+                         exercise="덤벨 컬", setNo=i, weight=14, reps=log_reps, rpe=8,
+                         completed=True, targetWeight=14, targetReps=15,
+                         status="SUCCESS") for i in range(1, 4)]
+            state = {"logs": [], "gyms": []}
+            body = {"submissionId": submission_id,
+                    "progressionChoices": {"덤벨 컬": choice}}
+            args = (body, state, logs, [], {"덤벨 컬": ex}, {"2": []}, "alice", "", time.perf_counter())
+            return state, ns["finish_with_progression_choices"](*args)
+
+        # A stale out-of-range baseline fails regardless of the selected dumbbell weight.
+        _, rejected = attempt("session-locked-stale", 15, 15)
+        self.assertEqual(rejected[1], 400)
+        self.assertIn("10–12회", rejected[0]["error"])
+        # The locked selection re-clamped to 14kg x 12 saves cleanly.
+        state, saved = attempt("session-locked-save", 12, 12)
+        self.assertTrue(saved["progressionChoicesSaved"])
+        self.assertEqual(saved["status"], "SUCCESS")
+        self.assertIn("16kg × 10회", saved["progressReport"][0])
+        self.assertEqual(len(state["logs"]), 3)
+        stored = json.loads(store.sheets[TAB].rows[-1][8])["덤벨 컬"]
+        self.assertEqual((stored["weight"], stored["reps"]), (14.0, 12.0))
+
+    def test_finish_handler_saves_reclamped_locked_zero_assisted_weight_change(self):
+        store = FakeStore()
+        store.connected = True
+        ns = self.finish_namespace(store)
+        ex = dict(name="머신 풀업", sets=3, repsRange="8-12", rpeTarget=8)
+
+        def attempt(submission_id, choice_reps, log_reps):
+            choice = dict(mode="on", originalWeight=0, originalReps=15,
+                          weight=5, reps=choice_reps)
+            logs = [dict(username="alice", date="2026-10-29", split=2, week=1, day="Day 2",
+                         exercise="머신 풀업", setNo=i, weight=5, reps=log_reps, rpe=8,
+                         completed=True, targetWeight=5, targetReps=15,
+                         status="SUCCESS") for i in range(1, 4)]
+            state = {"logs": [], "gyms": []}
+            body = {"submissionId": submission_id,
+                    "progressionChoices": {"머신 풀업": choice}}
+            args = (body, state, logs, [], {"머신 풀업": ex}, {"2": []}, "alice", "", time.perf_counter())
+            return state, ns["finish_with_progression_choices"](*args)
+
+        # A stale out-of-range assistance baseline is rejected.
+        _, rejected = attempt("session-assist-stale", 15, 15)
+        self.assertEqual(rejected[1], 400)
+        self.assertIn("8–12회", rejected[0]["error"])
+        # The locked selection re-clamped to 5kg x 12 saves cleanly.
+        state, saved = attempt("session-assist-save", 12, 12)
+        self.assertTrue(saved["progressionChoicesSaved"])
+        self.assertEqual(saved["status"], "SUCCESS")
+        self.assertEqual(len(state["logs"]), 3)
+        stored = json.loads(store.sheets[TAB].rows[-1][8])["머신 풀업"]
+        self.assertEqual((stored["weight"], stored["reps"]), (5.0, 12.0))
+
 
 if __name__ == "__main__":
     unittest.main()

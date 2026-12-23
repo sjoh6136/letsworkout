@@ -1,6 +1,7 @@
         function originalProgressionBasis(ex) {
             const [lo, hi] = parseRepsRangeFrontend(ex.repsRange);
-            return {originalWeight: getTargetWeightForExercise(ex),
+            const originalWeight = getTargetWeightForExercise(ex);
+            return {originalWeight,
                 originalReps: clampTargetRepsFrontend(ex.targetReps, lo, hi)};
         }
 
@@ -73,8 +74,11 @@
                     ex.progressionSelection = choice;
                 }
             } else if (field === "weight") {
-                // Keep the user's switch choice and rep baseline, but follow weight edits.
+                // Keep the user's switch choice, but follow weight edits while preserving
+                // the routine's prescribed repetition range.
+                const [lo, hi] = parseRepsRangeFrontend(ex.repsRange);
                 choice.weight = weight;
+                choice.reps = clampTargetRepsFrontend(choice.reps, lo, hi);
                 choice.sourceSetNo = sourceSetNo;
             }
             paintProgressionChoice(exIdx, ex);
@@ -202,7 +206,15 @@
                     && exerciseWeightMeetsTargetFrontend(ex.name, log.weight, firstChoice.weight));
             if (success && !rangeAdjusted) {
                 if (reps < hi) reps++;
-                else {weight = getProgressedWeightFrontend(ex.name, weight); reps = lo;}
+                else {
+                    const progressedWeight = getProgressedWeightFrontend(ex.name, weight);
+                    if (progressedWeight !== weight) {
+                        weight = progressedWeight;
+                        reps = lo;
+                    } else {
+                        reps = hi; // 0kg assistance floor: hold the routine's top reps.
+                    }
+                }
             } else if (ex.name === "덤벨 워킹 런지" && baseLogs.length === requiredSets) {
                 const lastPerformedWeight = Number(baseLogs[baseLogs.length - 1]?.weight);
                 if (Number.isFinite(lastPerformedWeight) && lastPerformedWeight > 0) {
@@ -222,7 +234,9 @@
         }
 
         function getExerciseEquipmentProfile(name) {
-            return exerciseDefinitions.equipment_profiles?.[String(name || "").trim()] || {};
+            const clean = String(name || "").trim();
+            const profiles = exerciseDefinitions.equipment_profiles || {};
+            return profiles[clean] || profiles[canonicalExerciseNameFrontend(clean)] || {};
         }
 
         function isDumbbellExerciseName(name) {

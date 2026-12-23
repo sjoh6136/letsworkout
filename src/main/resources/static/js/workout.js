@@ -352,7 +352,6 @@
             const progressionWarning = ex.progressionWarning
                 ? `<span style="color:#ffcf40" title="${escapeHtml(ex.progressionWarning)}"> · 기준 확인 필요</span>`
                 : "";
-
             card.innerHTML = `
                 <div class="exercise-title">
                     <div class="exercise-title-main">

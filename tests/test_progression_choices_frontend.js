@@ -1,10 +1,11 @@
-const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const fs = require('fs'), vm = require('vm'), assert = require('assert'), path = require('path');
 const html = require('./frontend_source');
 let ex = {name:'덤벨 컬',sets:3,repsRange:'8-12',rpeTarget:8,targetWeight:15,targetReps:8};
 let painted = {}, saved = 0;
 const element = {hidden:true,querySelector: selector => selector === '.progression-switch'
     ? {setAttribute:(key,value)=>painted[key]=value} : {set textContent(value){painted.basis=value;}}};
 const ctx = {console, activeWorkoutMode:'routine', getActiveWorkoutDayObj:()=>({exercises:[ex]}),
+    exerciseDefinitions:JSON.parse(fs.readFileSync(path.join(__dirname,'../data/exercise_definitions.json'),'utf8')),
     document:{getElementById:()=>element}, getTargetWeightForExercise:ex=>ex.targetWeight,
     parseRepsRangeFrontend:()=>[8,12],clampTargetRepsFrontend:(n,lo,hi)=>Math.min(hi,Math.max(lo,n)),
     formatKg:String,scheduleActiveWorkoutDraftSave:()=>saved++,isAssistedMachineExercise:n=>n==='머신 풀업',
@@ -17,7 +18,9 @@ for(const name of ['originalProgressionBasis','paintProgressionChoice','progress
     'isBaseProgressionSet','hasCheckedBaseProgressionSet','refreshProgressionChoiceLock',
     'recordProgressionEdit','propagateSetValueToFutureUncheckedRows','handleSetValueInput',
     'reconcileUnlockedProgressionChoice','syncProgressionChoicesFromDom','toggleProgressionChoice',
-    'editProgressionBasis','collectProgressionChoices','baseProgressionLogs','nextChoiceTarget','toggleSet']){
+    'editProgressionBasis','collectProgressionChoices','baseProgressionLogs','nextChoiceTarget','toggleSet',
+    'canonicalExerciseNameFrontend',
+    'getExerciseEquipmentProfile','normalizeExerciseText','isDumbbellExerciseName']){
     const start=html.indexOf(`        function ${name}(`);
     assert(start>=0,name);
     vm.runInContext(html.slice(start,html.indexOf('\n        }',start)+10),ctx);

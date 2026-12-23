@@ -10,7 +10,9 @@ from pathlib import Path
 from backend_source import SOURCE
 
 ROOT = Path(__file__).resolve().parents[1]
-FUNCTIONS = {"progression_session_succeeded", "uniform_performed_session", "as_float", "as_int", "sheet_bool", "parse_reps_range", "clamp_target_reps",
+FUNCTIONS = {"canonical_exercise_name", "next_progression_after_success",
+             "_progression_reason", "_progression_targets",
+             "progression_session_succeeded", "uniform_performed_session", "as_float", "as_int", "sheet_bool", "parse_reps_range", "clamp_target_reps",
              "active_gym", "exercise_equipment_profile", "is_dumbbell_exercise", "is_bodyweight_exercise", "is_barbell_exercise", "round_to_step", "resolve_equipment_weight",
              "get_increment", "is_assisted_machine_exercise", "weight_meets_target",
              "progression_target_weight", "latest_exercise_logs", "log_checked",
@@ -26,7 +28,7 @@ NS = {"copy": copy, "math": math, "re": re, "datetime": datetime,
       "required_set_logs": required_set_logs, "json": json,
       "ASSISTED_MACHINE_EXERCISES": {"머신 딥스", "머신 풀업"},
       "load_exercise_definitions": lambda: {"large": DEFS["large_muscles"], "small": DEFS["small_muscles"],
-          "equipmentProfiles": DEFS["equipment_profiles"]},
+          "equipmentProfiles": DEFS["equipment_profiles"], "aliases": DEFS.get("aliases", {})},
       "load_two_day_versions": lambda: {"ver.1": [], "ver.2": []},
       "ROUTINE_SPLITS": ("2", "3", "4", "5"),
       "DEFAULT_ROUTINE_PROGRESS_ENTRY": {"version": "", "blockLength": 12,
@@ -81,7 +83,8 @@ class ProgressionTests(unittest.TestCase):
             saved=NS["normalize_logs"](logs,2,1,"Day 2",{name:ex})
             self.assertEqual([x["status"] for x in saved],["SUCCESS" if allowed else "FAIL"]*3)
             target=NS["next_progression_sets"](ex,saved,self.gym)[0]
-            self.assertEqual((target["weight"],target["reps"]),(0,10) if allowed else (9,12))
+            # 0kg assistance cannot go lower, so retain the routine's top reps.
+            self.assertEqual((target["weight"],target["reps"]),(0,12) if allowed else (9,12))
 
     def test_reps_only_preserves_nine_kg(self):
         self.assertEqual([(s["weight"], s["reps"]) for s in self.targets()], [(9, 12)] * 3)
