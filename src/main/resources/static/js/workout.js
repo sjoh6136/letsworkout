@@ -348,6 +348,9 @@
             const suggestedWeight = Number(suggestion.suggestedWeight);
             if (!Number.isFinite(suggestedWeight)) return "";
             if (isAssistedMachineExercise(ex.name)) {
+                if (!(suggestedWeight > 0)) {
+                    return `${gapDays}일 공백 · 복귀 시 사용할 보조중량을 직접 추가해 시작하세요.`;
+                }
                 return `${gapDays}일 공백 · 복귀 첫 세션은 이전 보조중량 유지 또는 보조중량 10% 증가 제안(${formatKg(suggestedWeight)}kg)`;
             }
             return `${gapDays}일 공백 · 복귀 첫 세션은 이전 중량 유지 또는 이전 중량의 90% 제안(${formatKg(suggestedWeight)}kg)`;

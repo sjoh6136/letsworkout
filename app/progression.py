@@ -420,10 +420,16 @@ def _progression_targets(ex, weight, reps, rpe_target, required_count, reason,
     if gap_days is not None and gap_days >= SESSION_GAP_DAYS:
         suggested = return_weight_suggestion(ex.get("name"), return_basis, gym)
         if is_assisted_machine_exercise(ex.get("name")):
-            reason = (f"{gap_days}일 공백 → 복귀 첫 세션은 이전 보조중량 유지 또는 "
-                      f"보조중량 10% 증가 제안"
-                      f"({format_weight(return_basis)}→{format_weight(suggested)}kg) · {reason}")
-            message = "14일 이상 공백 → 복귀 첫 세션은 이전 보조중량 유지 또는 보조중량 10% 증가를 제안합니다."
+            if as_float(return_basis) > 0:
+                reason = (f"{gap_days}일 공백 → 복귀 첫 세션은 이전 보조중량 유지 또는 "
+                          f"보조중량 10% 증가 제안"
+                          f"({format_weight(return_basis)}→{format_weight(suggested)}kg) · {reason}")
+                message = "14일 이상 공백 → 복귀 첫 세션은 이전 보조중량 유지 또는 보조중량 10% 증가를 제안합니다."
+            else:
+                # 0kg assistance has no weight step to suggest: ask for an added assistance weight.
+                direct = f"{gap_days}일 공백 · 복귀 시 사용할 보조중량을 직접 추가해 시작하세요."
+                reason = f"{direct} · {reason}"
+                message = direct
         else:
             reason = (f"{gap_days}일 공백 → 복귀 첫 세션은 이전 무게 유지 또는 "
                       f"이전 중량의 90% 제안({format_weight(suggested)}kg) · {reason}")

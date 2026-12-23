@@ -245,6 +245,40 @@ class ProgressiveOverloadAuditTests(unittest.TestCase):
         self.assertIn("보조중량 10% 증가", message)
         self.assertNotIn("90%", message)
 
+    def test_fourteen_days_gap_zero_assistance_machine_asks_to_add_assistance(self):
+        for name in ("머신 딥스", "머신 풀업"):
+            ex = {"name": name, "sets": 3, "repsRange": "8-12", "rpeTarget": 8}
+            routine = {"2": [{"id": "Day 2", "exercises": [copy.deepcopy(ex)]}]}
+            # 13 days: below the boundary, no gap guidance.
+            near = {"oneRms": {}, "gyms": [{}],
+                    "logs": make_logs(name, 0, 12, date="2026-09-04")}
+            generated = NS["apply_progression"](routine, near)["2"][0]["exercises"][0]
+            self.assertNotIn("progressionGapDays", generated)
+            self.assertNotIn("progressionReturnSuggestion", generated)
+            self.assertNotIn("공백", generated["progressionReason"])
+            # Exactly 14 days: no numeric suggestion at 0kg assistance.
+            state = {"oneRms": {}, "gyms": [{}],
+                     "logs": make_logs(name, 0, 12, date="2026-09-03")}
+            generated = NS["apply_progression"](routine, state)["2"][0]["exercises"][0]
+            self.assertEqual(generated["progressionGapDays"], 14)
+            suggestion = generated["progressionReturnSuggestion"]
+            self.assertEqual(suggestion["gapDays"], 14)
+            self.assertEqual(suggestion["suggestedWeight"], 0)
+            expected = "14일 공백 · 복귀 시 사용할 보조중량을 직접 추가해 시작하세요."
+            self.assertEqual(suggestion["message"], expected)
+            self.assertTrue(generated["progressionReason"].startswith(expected + " · "))
+            self.assertNotIn("보조중량 10% 증가", generated["progressionReason"])
+            self.assertNotIn("0→0kg", generated["progressionReason"])
+            self.assertNotIn("10%", generated["progressionReason"])
+            # 15 days: the same wording carries the actual gap day count in all fields.
+            later = {"oneRms": {}, "gyms": [{}],
+                     "logs": make_logs(name, 0, 12, date="2026-09-02")}
+            generated = NS["apply_progression"](routine, later)["2"][0]["exercises"][0]
+            expected_15 = "15일 공백 · 복귀 시 사용할 보조중량을 직접 추가해 시작하세요."
+            self.assertEqual(generated["progressionReturnSuggestion"]["message"], expected_15)
+            self.assertTrue(generated["progressionReason"].startswith(expected_15 + " · "))
+            self.assertNotIn("보조중량 10% 증가", generated["progressionReason"])
+
     def test_apply_progression_exposes_reason_and_uses_alias_history(self):
         ex = {"name": "랫 풀다운", "sets": 3, "repsRange": "8-12", "rpeTarget": 8}
         routine = {"2": [{"id": "Day 2", "exercises": [ex]}]}

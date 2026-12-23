@@ -76,8 +76,12 @@
                     ex.progressionSelection = choice;
                 }
             } else if (field === "weight") {
-                // Keep the user's switch choice and rep baseline, but follow weight edits.
+                // Keep the user's switch choice, but follow weight edits and re-clamp the
+                // rep baseline to the extended ceiling that applies at the new weight.
+                const [lo, hi] = parseRepsRangeFrontend(ex.repsRange);
+                const ceiling = progressionRepCeilingFrontend(ex.name, weight, lo, hi);
                 choice.weight = weight;
+                choice.reps = clampTargetRepsFrontend(choice.reps, lo, ceiling);
                 choice.sourceSetNo = sourceSetNo;
             }
             paintProgressionChoice(exIdx, ex);

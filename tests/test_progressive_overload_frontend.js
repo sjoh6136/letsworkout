@@ -15,7 +15,7 @@ const names = [
     'hasCheckedBaseProgressionSet', 'refreshProgressionChoiceLock', 'recordProgressionEdit',
     'collectProgressionChoices', 'baseProgressionLogs', 'nextChoiceTarget',
     'buildReplacementExercise', 'createSetRow', 'setSucceededFrontend', 'uniformPerformedSession',
-    'summarizeSessionLogs', 'formatProgressionReturnNote',
+    'summarizeSessionLogs', 'formatProgressionReturnNote', 'toggleSet',
 ];
 const functions = names.map(name => {
     const start = html.indexOf(`        function ${name}(`);
@@ -59,6 +59,8 @@ const ctx = {
     calculateVolume: () => {},
     scheduleActiveWorkoutDraftSave: () => {},
     ensureExerciseBaseSets: ex => parseInt(ex.baseSets || ex.sets) || 3,
+    startRestTimerForExercise: () => {},
+    maybeOpenRoutineFinishPrompt: () => {},
     document: {
         createElement: () => ({ dataset: {}, children: [], appendChild(el) { this.children.push(el); } }),
         getElementById: id => id === 'progression-choice-0' ? choiceEl : rows[id],
@@ -184,6 +186,12 @@ assert.equal(ctx.formatProgressionReturnNote({name: '플랫 바벨 벤치프레�
 assert.equal(ctx.formatProgressionReturnNote({name: '머신 풀업', progressionGapDays: 15,
     progressionReturnSuggestion: {gapDays: 15, suggestedWeight: 44}}),
     '15일 공백 · 복귀 첫 세션은 이전 보조중량 유지 또는 보조중량 10% 증가 제안(44kg)');
+assert.equal(ctx.formatProgressionReturnNote({name: '머신 풀업', progressionGapDays: 14,
+    progressionReturnSuggestion: {gapDays: 14, suggestedWeight: 0, message: '14일 공백'}}),
+    '14일 공백 · 복귀 시 사용할 보조중량을 직접 추가해 시작하세요.');
+assert.equal(ctx.formatProgressionReturnNote({name: '머신 딥스', progressionGapDays: 15,
+    progressionReturnSuggestion: {gapDays: 15, suggestedWeight: 0}}),
+    '15일 공백 · 복귀 시 사용할 보조중량을 직접 추가해 시작하세요.');
 assert(html.includes('class="progression-return-note"'));
 const cardStart = html.indexOf('        function createExerciseCard(');
 const cardSource = html.slice(cardStart, html.indexOf('\n        }', cardStart));
@@ -195,5 +203,70 @@ const setRowSource = html.slice(setRowStart, html.indexOf('\n        }', setRowS
 assert(!setRowSource.includes('progressionReason'));
 assert(setRowSource.includes('progressionRepCeilingFrontend'));
 console.log('return suggestion note only on 14+ day gap and no per-set duplication: PASS');
+
+// Locked choice after a completed set: changing the weight re-computes the extended rep ceiling
+// at the new weight and clamps reps before saving. 12kg x 15 -> check set -> 14kg -> 14kg x 12.
+ctx.activeWorkoutMode = 'routine';
+const checkedSets = new Set();
+const lockRow = n => ({id: `row-0-${n}`, dataset: {},
+    classList: {contains: flag => flag === 'checked' && checkedSets.has(n),
+        add: flag => { if (flag === 'checked') checkedSets.add(n); },
+        remove: flag => { if (flag === 'checked') checkedSets.delete(n); }},
+    querySelector: selector => selector === '.check-btn'
+        ? {classList: {add: () => {}, remove: () => {}}, setAttribute: () => {}} : null});
+for (const n of [1, 2, 3]) rows[`row-0-${n}`] = lockRow(n);
+ctx.document.querySelector = () => null;
+let curl = {name: '덤벨 컬', sets: 3, repsRange: '10-12', rpeTarget: 8,
+    targetWeight: 12, targetReps: 15,
+    progressionSelection: {originalWeight: 12, originalReps: 15, weight: 12, reps: 15,
+        mode: 'on', locked: false, manualLocked: false, sourceSetNo: 1}};
+ctx.activeWorkoutDay = {exercises: [curl]};
+ctx.toggleSet(0, 1);
+assert.equal(curl.progressionSelection.locked, true);
+const curlWeightRow = {id: 'row-0-2',
+    querySelector: s => ({value: String(s === '.weight-input' ? 14 : 15)})};
+ctx.recordProgressionEdit(0, 'weight', {value: '14'}, curlWeightRow, 2);
+assert.equal(curl.progressionSelection.locked, true);
+assert.equal(curl.progressionSelection.weight, 14);
+assert.equal(curl.progressionSelection.reps, 12);
+assert.equal(curl.progressionSelection.mode, 'on');
+assert.equal(painted.basis, '새 기준 14kg × 12회');
+const lockedChoice = ctx.collectProgressionChoices({exercises: [curl]})['덤벨 컬'];
+assert.equal(lockedChoice.weight, 14);
+assert.equal(lockedChoice.reps, 12);
+// A weight whose ceiling still allows the baseline keeps the reps baseline.
+curl.progressionSelection.reps = 15;
+curl.progressionSelection.weight = 12;
+const keepRow = {id: 'row-0-2',
+    querySelector: s => ({value: String(s === '.weight-input' ? 10 : 15)})};
+ctx.recordProgressionEdit(0, 'weight', {value: '10'}, keepRow, 2);
+assert.equal(curl.progressionSelection.weight, 10);
+assert.equal(curl.progressionSelection.reps, 15);
+assert.equal(painted.basis, '새 기준 10kg × 15회');
+console.log('locked weight change re-clamps reps to new extended ceiling: PASS');
+
+// 0kg assisted machine: adding assistance (0 -> 5kg) also re-clamps to the 8-12 ceiling.
+assert.equal(ctx.progressionRepCeilingFrontend('머신 풀업', 0, 8, 12), 15);
+assert.equal(ctx.progressionRepCeilingFrontend('머신 풀업', 5, 8, 12), 12);
+checkedSets.clear();
+for (const n of [1, 2, 3]) rows[`row-0-${n}`] = lockRow(n);
+let pullup = {name: '머신 풀업', sets: 3, repsRange: '8-12', rpeTarget: 8,
+    targetWeight: 0, targetReps: 15,
+    progressionSelection: {originalWeight: 0, originalReps: 15, weight: 0, reps: 15,
+        mode: 'on', locked: false, manualLocked: false, sourceSetNo: 1}};
+ctx.activeWorkoutDay = {exercises: [pullup]};
+ctx.toggleSet(0, 1);
+assert.equal(pullup.progressionSelection.locked, true);
+const assistRow = {id: 'row-0-2',
+    querySelector: s => ({value: String(s === '.weight-input' ? 5 : 15)})};
+ctx.recordProgressionEdit(0, 'weight', {value: '5'}, assistRow, 2);
+assert.equal(pullup.progressionSelection.locked, true);
+assert.equal(pullup.progressionSelection.weight, 5);
+assert.equal(pullup.progressionSelection.reps, 12);
+assert.equal(painted.basis, '새 기준 5kg × 12회');
+const assistedChoice = ctx.collectProgressionChoices({exercises: [pullup]})['머신 풀업'];
+assert.equal(assistedChoice.weight, 5);
+assert.equal(assistedChoice.reps, 12);
+console.log('locked 0kg assisted weight increase re-clamps reps: PASS');
 
 console.log('progressive overload frontend extended ceiling, 0kg floor and UI notes: ALL PASS');
