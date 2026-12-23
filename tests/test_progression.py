@@ -10,7 +10,8 @@ from pathlib import Path
 from backend_source import SOURCE
 
 ROOT = Path(__file__).resolve().parents[1]
-FUNCTIONS = {"canonical_exercise_name", "is_dumbbell_isolation_exercise", "dumbbell_isolation_extension",
+FUNCTIONS = {"canonical_exercise_name", "is_dumbbell_isolation_exercise", "rep_ceiling_extension",
+             "extended_rep_ceiling",
              "next_progression_after_success", "session_gap_days", "return_weight_suggestion",
              "_progression_reason", "_progression_targets",
              "progression_session_succeeded", "uniform_performed_session", "as_float", "as_int", "sheet_bool", "parse_reps_range", "clamp_target_reps",
@@ -29,6 +30,9 @@ NS = {"copy": copy, "math": math, "re": re, "datetime": datetime,
       "required_set_logs": required_set_logs, "json": json,
       "ASSISTED_MACHINE_EXERCISES": {"머신 딥스", "머신 풀업"},
       "DUMBBELL_ISOLATION_JUMP_RATIO": 0.15, "DUMBBELL_ISOLATION_REP_EXTENSION": 3,
+      "DUMBBELL_ISOLATION_LARGE_JUMP_RATIO": 0.25,
+      "DUMBBELL_ISOLATION_LARGE_JUMP_REP_EXTENSION": 6,
+      "ASSISTED_ZERO_REP_EXTENSION": 3,
       "SESSION_GAP_DAYS": 14,
       "load_exercise_definitions": lambda: {"large": DEFS["large_muscles"], "small": DEFS["small_muscles"],
           "equipmentProfiles": DEFS["equipment_profiles"], "aliases": DEFS.get("aliases", {})},
@@ -86,7 +90,8 @@ class ProgressionTests(unittest.TestCase):
             saved=NS["normalize_logs"](logs,2,1,"Day 2",{name:ex})
             self.assertEqual([x["status"] for x in saved],["SUCCESS" if allowed else "FAIL"]*3)
             target=NS["next_progression_sets"](ex,saved,self.gym)[0]
-            self.assertEqual((target["weight"],target["reps"]),(0,10) if allowed else (9,12))
+            # 0kg assistance cannot go lower, so the rep ceiling extends (12 -> 15).
+            self.assertEqual((target["weight"],target["reps"]),(0,13) if allowed else (9,12))
 
     def test_reps_only_preserves_nine_kg(self):
         self.assertEqual([(s["weight"], s["reps"]) for s in self.targets()], [(9, 12)] * 3)

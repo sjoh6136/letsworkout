@@ -28,9 +28,10 @@
 
         function groupReplacementLogsByOriginal(name, dayId = null, routineVersion = null) {
             const split = activeWorkoutMode === "free" ? 0 : parseInt(oneRms.activeSplit);
+            const targetName = canonicalExerciseNameFrontend(name);
             const groups = {};
             (replacementLogs || []).forEach(item => {
-                if (parseInt(item.split) !== split || item.originalExercise !== name || !item.date
+                if (parseInt(item.split) !== split || canonicalExerciseNameFrontend(item.originalExercise) !== targetName || !item.date
                     || (dayId != null && item.day !== dayId)) return;
                 const key = item.submissionId || `${item.date}|${item.week || ""}|${item.day || ""}|${item.originalExercise}|${item.exercise}`;
                 if (groups[key]) return;

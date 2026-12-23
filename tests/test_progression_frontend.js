@@ -7,6 +7,8 @@ const names = ['normalizedVersionCycles', 'cycleForSplitLog', 'baseProgressionLo
     'isBarbellExerciseName', 'getExerciseIncrementFrontend', 'isAssistedMachineExercise',
     'exerciseWeightMeetsTargetFrontend', 'getProgressedWeightFrontend', 'setSucceededFrontend',
     'logSucceededFrontend', 'parseRepsRangeFrontend', 'clampTargetRepsFrontend',
+    'canonicalExerciseNameFrontend', 'isDumbbellIsolationExerciseFrontend',
+    'progressionRepCeilingFrontend',
     'roundToStep', 'resolveEquipmentWeightFrontend', 'buildReplacementExercise', 'createSetRow',
     'propagateSetValueToFutureUncheckedRows', 'handleSetValueChange', 'applyDraftRows'];
 const functions = names.map(name => {
@@ -199,7 +201,8 @@ for (const name of [pull.name,'머신 풀업','머신 딥스']) {
     ctx.logs=[1,2,3].map(setNo=>({exercise:name,setNo,weight:0,reps:8,targetWeight:65,targetReps:8,rpe:8,status:'FAIL',completed:true}));
     const target=ctx.buildReplacementExercise(name,{...pull,name});
     assert.equal(target.targetWeight,assisted?0:65);
-    assert.equal(target.targetReps,assisted?6:8);
+    // 0kg assistance cannot go lower: the 6-8 rep ceiling extends to 11 and adds a rep.
+    assert.equal(target.targetReps,assisted?9:8);
 }
 ctx.logs=[1,2,3].map(setNo=>({exercise:pull.name,setNo,weight:65,reps:6,targetWeight:65,targetReps:6,rpe:8,status:'SUCCESS'}));
 Object.assign(ctx.logs[2],{rpe:0,status:'FAIL'});

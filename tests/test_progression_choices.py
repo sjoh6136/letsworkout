@@ -211,6 +211,38 @@ class ChoicesTests(unittest.TestCase):
         self.assertTrue(result["duplicate"])
         self.assertEqual(len(state["logs"]), 3)
 
+    def test_finish_handler_accepts_extended_dumbbell_rep_choice(self):
+        names = {"finish_with_progression_choices", "make_submission_record", "remember_submission",
+                 "state_has_submission", "evaluate_and_update", "format_weight", "duplicate_finish_response"}
+        store = FakeStore()
+        store.connected = True
+        ns = dict(NS)
+        ns.update(time=time, jsonify=lambda value: value, now_iso=lambda: "now",
+                  canonical_session_started_at=lambda value, fallback="": value or fallback or "now",
+                  validate_choices=validate_choices, atomic_save=atomic_save,
+                  sheets_store=lambda: store, sheets_connected=lambda: True,
+                  target_muscle=lambda name: "팔", save_state=lambda *args, **kwargs: None,
+                  invalidate_state_cache=lambda username: None)
+        exec(compile(ast.Module(body=[n for n in SOURCE.body if isinstance(n, ast.FunctionDef)
+                                     and n.name in names], type_ignores=[]), "finish", "exec"), ns)
+        ex = dict(name="덤벨 컬", sets=3, repsRange="8-12", rpeTarget=8)
+        for reps, accepted in ((14, True), (16, False)):
+            choice = dict(mode="on", originalWeight=8, originalReps=8, weight=8, reps=reps)
+            logs = [dict(username="alice", date="2026-10-29", split=2, week=1, day="Day 2",
+                         exercise="덤벨 컬", setNo=i, weight=8, reps=reps, rpe=8, completed=True,
+                         targetWeight=8, targetReps=8, status="SUCCESS") for i in range(1, 4)]
+            state = {"logs": [], "gyms": []}
+            body = {"submissionId": f"session-ext-{reps}",
+                    "progressionChoices": {"덤벨 컬": choice}}
+            args = (body, state, logs, [], {"덤벨 컬": ex}, {"2": []}, "alice", "", time.perf_counter())
+            result = ns["finish_with_progression_choices"](*args)
+            if accepted:
+                self.assertTrue(result["progressionChoicesSaved"])
+                self.assertEqual(result["status"], "SUCCESS")
+            else:
+                self.assertEqual(result[1], 400)
+                self.assertIn("8–15회", result[0]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

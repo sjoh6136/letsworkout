@@ -2,7 +2,7 @@
         let oneRms = { squat: 150.0, bench: 100.0, deadlift: 160.0, ohp: 60.0, activeSplit: 5 };
         let sheetsConnected = false;
         let routineData = {}; // Keyed by split ("2", "3", "4", "5")
-        let exerciseDefinitions = { large_muscles: [], small_muscles: [], muscle_groups: {}, equipment_profiles: {} };
+        let exerciseDefinitions = { large_muscles: [], small_muscles: [], muscle_groups: {}, equipment_profiles: {}, aliases: {} };
         let routineProgress = {};
         let routineProgressLoaded = false;
         let pendingRoutineRestartSplit = null;

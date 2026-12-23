@@ -22,6 +22,35 @@
             return Math.min(Math.max(target, minReps), safeMax);
         }
 
+        function canonicalExerciseNameFrontend(name) {
+            const clean = String(name || "").trim();
+            if (!clean) return clean;
+            const aliases = exerciseDefinitions?.aliases || {};
+            return String(aliases[clean] ?? clean).trim();
+        }
+
+        function isDumbbellIsolationExerciseFrontend(name) {
+            if (!isDumbbellExerciseName(name)) return false;
+            const clean = String(name || "").trim();
+            const small = exerciseDefinitions?.small_muscles || [];
+            return small.includes(clean) || small.includes(canonicalExerciseNameFrontend(clean));
+        }
+
+        // Mirrors app/progression.py rep_ceiling_extension / extended_rep_ceiling.
+        function progressionRepCeilingFrontend(name, weight, minReps, maxReps) {
+            const lo = parseInt(minReps, 10);
+            const hi = Math.max(parseInt(maxReps, 10) || 0, Number.isFinite(lo) ? lo : 0);
+            const current = parseFloat(weight) || 0;
+            if (current <= 0) return isAssistedMachineExercise(name) ? hi + 3 : hi;
+            if (!isDumbbellIsolationExerciseFrontend(name)) return hi;
+            const next = getProgressedWeightFrontend(name, current);
+            if (!(next > current)) return hi;
+            const ratio = (next - current) / current;
+            if (ratio > 0.25 + 1e-9) return hi + 6;
+            if (ratio >= 0.15 - 1e-9) return hi + 3;
+            return hi;
+        }
+
         function logSucceededFrontend(log, rpeTarget) {
             const targetRpe = parseFloat(rpeTarget ?? log.targetRpe) || 8.0;
             const rpe = parseFloat(log.rpe) || 0;
@@ -99,8 +128,11 @@
         }
 
         function getExerciseIncrementFrontend(name) {
-            if ((exerciseDefinitions.large_muscles || []).includes(name)) return 5.0;
-            if ((exerciseDefinitions.small_muscles || []).includes(name)) return 2.5;
+            const canonical = canonicalExerciseNameFrontend(name);
+            if ((exerciseDefinitions.large_muscles || []).includes(name)
+                || (exerciseDefinitions.large_muscles || []).includes(canonical)) return 5.0;
+            if ((exerciseDefinitions.small_muscles || []).includes(name)
+                || (exerciseDefinitions.small_muscles || []).includes(canonical)) return 2.5;
             const lower = normalizeExerciseText(name);
             if (["스쿼트", "squat", "데드리프트", "deadlift", "벤치프레스", "bench", "레그 프레스", "leg press"].some(token => lower.includes(token))) {
                 return 5.0;
@@ -109,7 +141,8 @@
         }
 
         function getExerciseMuscleGroup(name) {
-            const explicit = exerciseDefinitions.muscle_groups?.[name];
+            const explicit = exerciseDefinitions.muscle_groups?.[name]
+                || exerciseDefinitions.muscle_groups?.[canonicalExerciseNameFrontend(name)];
             if (explicit) return explicit;
 
             const lower = normalizeExerciseText(name);
@@ -156,6 +189,7 @@
         function exerciseSessions(name, dayId = null, routineVersion = null, routineCycleId = null) {
             const split = activeWorkoutMode === "free" ? 0 : parseInt(oneRms.activeSplit);
             const progress = split === 2 ? getRoutineProgress(2) : {};
+            const targetName = canonicalExerciseNameFrontend(name);
             const sessions = [];
             let lastKey = null;
             let lastSet = 0;
@@ -170,7 +204,7 @@
                     ? String(log.cycleId || log.progressionChoice?.cycleId || inferredCycle.id || "")
                     : "";
                 splitRowIndex += 1;
-                if (log.exercise !== name || !log.date
+                if (canonicalExerciseNameFrontend(log.exercise) !== targetName || !log.date
                     || (routineVersion != null && logVersion !== routineVersion)
                     || (routineCycleId != null && logCycleId !== routineCycleId)
                     || (dayId != null && String(log.day || "") !== String(dayId))) return;
@@ -220,9 +254,11 @@
         function replacementSessionSlotMatch(logs, originalExercise, replacementExercise) {
             const first = logs?.[0];
             if (!first) return {match: false, ambiguous: false};
+            const targetExercise = canonicalExerciseNameFrontend(replacementExercise);
+            const targetOriginal = canonicalExerciseNameFrontend(originalExercise);
             const candidates = (replacementLogs || []).filter(item =>
                 parseInt(item.split) === parseInt(first.split)
-                && item.exercise === replacementExercise
+                && canonicalExerciseNameFrontend(item.exercise) === targetExercise
                 && String(item.date || "") === String(first.date || "")
                 && Number(item.week || 1) === Number(first.week || 1)
                 && String(item.day || "") === String(first.day || ""));
@@ -230,13 +266,13 @@
             if (submissionId) {
                 const exact = candidates.filter(item => String(item.submissionId || "").trim() === submissionId);
                 if (!exact.length) return {match: false, ambiguous: false};
-                const originals = new Set(exact.map(item => item.originalExercise).filter(Boolean));
-                return {match: originals.size === 1 && originals.has(originalExercise), ambiguous: originals.size !== 1};
+                const originals = new Set(exact.map(item => canonicalExerciseNameFrontend(item.originalExercise)).filter(Boolean));
+                return {match: originals.size === 1 && originals.has(targetOriginal), ambiguous: originals.size !== 1};
             }
             const legacy = candidates.filter(item => !String(item.submissionId || "").trim());
             if (!legacy.length) return {match: false, ambiguous: true};
-            const originals = new Set(legacy.map(item => item.originalExercise).filter(Boolean));
-            return {match: originals.size === 1 && originals.has(originalExercise), ambiguous: originals.size !== 1};
+            const originals = new Set(legacy.map(item => canonicalExerciseNameFrontend(item.originalExercise)).filter(Boolean));
+            return {match: originals.size === 1 && originals.has(targetOriginal), ambiguous: originals.size !== 1};
         }
 
         function latestReplacementSlotSessionLogs(name, originalExercise, dayId) {
@@ -307,7 +343,8 @@
                 const targetWeight = isAssistedMachineExercise(name)
                     ? Math.min(...recordedTargetWeights)
                     : Math.max(...recordedTargetWeights);
-                const targetReps = clampTargetRepsFrontend(Math.max(minReps, ...targetLogs.map(log => parseInt(log.targetReps) || minReps)), minReps, maxReps);
+                const targetCeiling = progressionRepCeilingFrontend(name, targetWeight, minReps, maxReps);
+                const targetReps = clampTargetRepsFrontend(Math.max(minReps, ...targetLogs.map(log => parseInt(log.targetReps) || minReps)), minReps, targetCeiling);
                 const lastBaseLog = baseLogs[baseLogs.length - 1];
                 const lastWeight = Number(lastBaseLog?.weight);
                 const lastLungeWeight = name === "덤벨 워킹 런지" && Number.isFinite(lastWeight) && lastWeight > 0
@@ -328,12 +365,20 @@
                         ? Math.max(...performedWeights)
                         : Math.min(...performedWeights));
                     const performedReps = Math.min(...baseLogs.map(log => parseInt(log.reps) || 0));
-                    if (performedReps < maxReps) {
+                    const ceiling = progressionRepCeilingFrontend(name, successfulWeight, minReps, maxReps);
+                    if (performedReps < ceiling) {
                         nextWeight = successfulWeight;
-                        nextReps = clampTargetRepsFrontend(performedReps + 1, minReps, maxReps);
+                        nextReps = clampTargetRepsFrontend(performedReps + 1, minReps, ceiling);
                     } else {
-                        nextWeight = getProgressedWeightFrontend(name, successfulWeight);
-                        nextReps = minReps;
+                        const progressedWeight = getProgressedWeightFrontend(name, successfulWeight);
+                        if (progressedWeight !== successfulWeight) {
+                            nextWeight = progressedWeight;
+                            nextReps = minReps;
+                        } else {
+                            // 0kg assistance floor: hold the extended rep ceiling.
+                            nextWeight = successfulWeight;
+                            nextReps = ceiling;
+                        }
                     }
                 }
                 ex.progressionSets = Array.from({length: ex.sets}, (_, index) => {

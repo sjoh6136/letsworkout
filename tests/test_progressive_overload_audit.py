@@ -86,21 +86,94 @@ class ProgressiveOverloadAuditTests(unittest.TestCase):
         gym = {"dumbbellInterval": 2}
         # Existing contract: the raw next dumbbell step is still 4kg for 2kg.
         self.assertEqual(NS["progression_target_weight"](ex["name"], 2, gym), 4)
+        # 2kg -> 4kg is +100% (>25%), so the ceiling extends by 6 reps: 12 -> 18.
         targets = NS["next_progression_sets"](ex, make_logs(ex["name"], 2, 12), gym)
         self.assertEqual([(t["weight"], t["reps"]) for t in targets], [(2, 13)] * 3)
-        self.assertTrue(all("반복 상한 12→15회" in t["progressionReason"] for t in targets))
-        # After reaching the extended ceiling (15 reps), the 2kg -> 4kg jump runs.
-        targets = NS["next_progression_sets"](ex, make_logs(ex["name"], 2, 15), gym)
+        self.assertTrue(all("반복 상한 12→18회" in t["progressionReason"] for t in targets))
+        self.assertTrue(all("+100%" in t["progressionReason"] for t in targets))
+        # The full 2kg cycle runs 12 -> 13 -> ... -> 18 -> 4kg x 10 without a gap.
+        for reps in range(12, 18):
+            targets = NS["next_progression_sets"](ex, make_logs(ex["name"], 2, reps), gym)
+            self.assertEqual([(t["weight"], t["reps"]) for t in targets], [(2, reps + 1)] * 3)
+        targets = NS["next_progression_sets"](ex, make_logs(ex["name"], 2, 18), gym)
         self.assertEqual([(t["weight"], t["reps"]) for t in targets], [(4, 10)] * 3)
-        self.assertTrue(all("반복 상한 15회 달성" in t["progressionReason"] for t in targets))
-        # The guard also applies to an explicit session choice at the top of range.
-        choice = {"mode": "on", "weight": 2, "reps": 12, "originalWeight": 2,
-                  "originalReps": 12, "requiredSets": 3, "rpeTarget": 8}
-        logs = make_logs(ex["name"], 2, 12, status="FAIL")
+        self.assertTrue(all("반복 상한 18회 달성" in t["progressionReason"] for t in targets))
+        self.assertTrue(all("증량 2→4kg" in t["progressionReason"] for t in targets))
+
+    def test_dumbbell_isolation_choice_cycle_continues_through_extended_ceiling(self):
+        ex = {"name": "덤벨 사이드 레터럴 레이즈", "sets": 3, "repsRange": "10-12", "rpeTarget": 8}
+        gym = {"dumbbellInterval": 2}
+        for reps in (13, 14, 15, 16, 17):
+            choice = {"mode": "on", "weight": 2, "reps": reps, "originalWeight": 2,
+                      "originalReps": reps - 1, "requiredSets": 3, "rpeTarget": 8}
+            logs = make_logs(ex["name"], 2, reps)
+            for log in logs:
+                log.update(completed=True, progressionChoice=copy.deepcopy(choice))
+            targets = NS["next_progression_sets"](ex, logs, gym)
+            self.assertEqual([(t["weight"], t["reps"]) for t in targets], [(2, reps + 1)] * 3)
+        choice = {"mode": "on", "weight": 2, "reps": 18, "originalWeight": 2,
+                  "originalReps": 17, "requiredSets": 3, "rpeTarget": 8}
+        logs = make_logs(ex["name"], 2, 18)
         for log in logs:
             log.update(completed=True, progressionChoice=copy.deepcopy(choice))
         targets = NS["next_progression_sets"](ex, logs, gym)
-        self.assertEqual([(t["weight"], t["reps"]) for t in targets], [(2, 13)] * 3)
+        self.assertEqual([(t["weight"], t["reps"]) for t in targets], [(4, 10)] * 3)
+        # A choice above the extended ceiling is still range-adjusted and never advances.
+        over = {**choice, "reps": 19}
+        logs = make_logs(ex["name"], 2, 19)
+        for log in logs:
+            log.update(completed=True, progressionChoice=copy.deepcopy(over))
+        targets = NS["next_progression_sets"](ex, logs, gym)
+        self.assertEqual([(t["weight"], t["reps"]) for t in targets], [(2, 18)] * 3)
+
+    def test_dumbbell_isolation_extension_tiers(self):
+        name = "덤벨 컬"
+        ex = {"name": name, "sets": 3, "repsRange": "10-12", "rpeTarget": 8}
+        # +15% ~ +25% (inclusive): +3 reps. 8kg -> 10kg is exactly +25%.
+        gym2 = {"dumbbellInterval": 2}
+        self.assertEqual(NS["extended_rep_ceiling"](name, 8, 10, 12, gym2), 15)
+        self.assertEqual(NS["extended_rep_ceiling"](name, 20, 10, 12, gym2), 12)  # 20 -> 22 (+10%)
+        self.assertEqual(NS["extended_rep_ceiling"](name, 12, 10, 12, gym2), 15)  # 12 -> 14 (+16.7%)
+        targets = NS["next_progression_sets"](ex, make_logs(name, 8, 12), gym2)
+        self.assertEqual([(t["weight"], t["reps"]) for t in targets], [(8, 13)] * 3)
+        self.assertIn("반복 상한 12→15회", targets[0]["progressionReason"])
+        for reps in (13, 14):
+            targets = NS["next_progression_sets"](ex, make_logs(name, 8, reps), gym2)
+            self.assertEqual((targets[0]["weight"], targets[0]["reps"]), (8, reps + 1))
+        targets = NS["next_progression_sets"](ex, make_logs(name, 8, 15), gym2)
+        self.assertEqual([(t["weight"], t["reps"]) for t in targets], [(10, 10)] * 3)
+        # Over +25%: +6 reps. 7.5kg -> 10kg (+33%) with a 2.5kg dumbbell step.
+        gym25 = {"dumbbellInterval": 2.5}
+        self.assertEqual(NS["extended_rep_ceiling"](name, 10, 10, 12, gym25), 15)  # 10 -> 12.5 (+25%)
+        self.assertEqual(NS["extended_rep_ceiling"](name, 7.5, 10, 12, gym25), 18)  # 7.5 -> 10 (+33%)
+        # Dumbbell compounds never get the extension.
+        self.assertEqual(NS["extended_rep_ceiling"]("덤벨 벤치프레스", 2, 8, 12, gym2), 12)
+
+    def test_assisted_machine_zero_kg_extends_reps_instead_of_dropping(self):
+        gym = {}
+        for name in ("머신 딥스", "머신 풀업"):
+            ex = {"name": name, "sets": 3, "repsRange": "8-12", "rpeTarget": 8}
+            targets = NS["next_progression_sets"](ex, make_logs(name, 0, 12), gym)
+            self.assertEqual([(t["weight"], t["reps"]) for t in targets], [(0, 13)] * 3)
+            self.assertIn("보조 0kg 하한", targets[0]["progressionReason"])
+            self.assertIn("반복 상한 12→15회", targets[0]["progressionReason"])
+            self.assertNotIn("반복 +1", targets[0]["progressionReason"])
+            for reps, next_reps in ((13, 14), (14, 15)):
+                targets = NS["next_progression_sets"](ex, make_logs(name, 0, reps), gym)
+                self.assertEqual([(t["weight"], t["reps"]) for t in targets], [(0, next_reps)] * 3)
+            # At the extended ceiling the assistance cannot go lower: hold 0kg x 15.
+            held = NS["next_progression_sets"](ex, make_logs(name, 0, 15), gym)
+            self.assertEqual([(t["weight"], t["reps"]) for t in held], [(0, 15)] * 3)
+            self.assertIn("보조 0kg 하한", held[0]["progressionReason"])
+            self.assertIn("15회 유지", held[0]["progressionReason"])
+            # The explicit choice path follows the same 0kg ceiling.
+            choice = {"mode": "on", "weight": 0, "reps": 12, "originalWeight": 0,
+                      "originalReps": 12, "requiredSets": 3, "rpeTarget": 8}
+            logs = make_logs(name, 0, 12)
+            for log in logs:
+                log.update(completed=True, progressionChoice=copy.deepcopy(choice))
+            targets = NS["next_progression_sets"](ex, logs, gym)
+            self.assertEqual([(t["weight"], t["reps"]) for t in targets], [(0, 13)] * 3)
 
     def test_dumbbell_compound_is_not_guarded(self):
         ex = {"name": "덤벨 벤치프레스", "sets": 3, "repsRange": "8-12", "rpeTarget": 8}
@@ -120,7 +193,9 @@ class ProgressiveOverloadAuditTests(unittest.TestCase):
         self.assertEqual(generated["progressionReturnSuggestion"]["gapDays"], 15)
         self.assertEqual(generated["progressionReturnSuggestion"]["suggestedWeight"], 70)
         self.assertIn("15일 공백", generated["progressionReason"])
-        self.assertIn("90%(70kg)", generated["progressionReason"])
+        self.assertIn("이전 중량의 90% 제안(70kg)", generated["progressionReason"])
+        self.assertIn("90%", generated["progressionReturnSuggestion"]["message"])
+        self.assertNotIn("보조중량", generated["progressionReason"])
         # No automatic deload: the normal progression target is still presented.
         self.assertEqual((generated["targetWeight"], generated["targetReps"]), (85, 6))
 
@@ -132,6 +207,43 @@ class ProgressiveOverloadAuditTests(unittest.TestCase):
         self.assertNotIn("progressionGapDays", generated)
         self.assertNotIn("progressionReturnSuggestion", generated)
         self.assertNotIn("공백", generated["progressionReason"])
+
+    def test_exactly_fourteen_days_gap_triggers_return_suggestion(self):
+        ex = {"name": "플랫 바벨 벤치프레스", "sets": 3, "repsRange": "6-8",
+              "rpeTarget": 8, "defaultWeight": 85}
+        gym = {"availablePlates": [2.5, 5], "barbellWeight": 20}
+        routine = {"2": [{"id": "Day 2", "exercises": [copy.deepcopy(ex)]}]}
+        recent = {"oneRms": {}, "gyms": [gym],
+                  "logs": make_logs(ex["name"], 80, 8, date="2026-09-04")}
+        generated = NS["apply_progression"](routine, recent)["2"][0]["exercises"][0]
+        self.assertNotIn("progressionGapDays", generated)
+        self.assertNotIn("공백", generated["progressionReason"])
+
+        exactly = {"oneRms": {}, "gyms": [gym],
+                   "logs": make_logs(ex["name"], 80, 8, date="2026-09-03")}
+        generated = NS["apply_progression"](routine, exactly)["2"][0]["exercises"][0]
+        self.assertEqual(generated["progressionGapDays"], 14)
+        self.assertIn("14일 공백", generated["progressionReason"])
+        self.assertIn("이전 중량의 90% 제안(70kg)", generated["progressionReason"])
+        self.assertNotIn("보조중량", generated["progressionReason"])
+        self.assertIn("90%", generated["progressionReturnSuggestion"]["message"])
+
+    def test_fourteen_days_gap_assisted_machine_uses_assistance_wording(self):
+        ex = {"name": "머신 풀업", "sets": 3, "repsRange": "8-10", "rpeTarget": 8}
+        routine = {"2": [{"id": "Day 2", "exercises": [copy.deepcopy(ex)]}]}
+        state = {"oneRms": {}, "gyms": [{}],
+                 "logs": make_logs(ex["name"], 40, 8, date="2026-09-03")}
+        generated = NS["apply_progression"](routine, state)["2"][0]["exercises"][0]
+        self.assertEqual(generated["progressionGapDays"], 14)
+        self.assertEqual(generated["progressionReturnSuggestion"]["suggestedWeight"], 44)
+        reason = generated["progressionReason"]
+        self.assertIn("14일 공백", reason)
+        self.assertIn("보조중량 10% 증가 제안", reason)
+        self.assertIn("40→44kg", reason)
+        self.assertNotIn("90%", reason)
+        message = generated["progressionReturnSuggestion"]["message"]
+        self.assertIn("보조중량 10% 증가", message)
+        self.assertNotIn("90%", message)
 
     def test_apply_progression_exposes_reason_and_uses_alias_history(self):
         ex = {"name": "랫 풀다운", "sets": 3, "repsRange": "8-12", "rpeTarget": 8}

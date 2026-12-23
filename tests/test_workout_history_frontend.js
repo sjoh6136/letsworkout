@@ -9,8 +9,8 @@ assert(editableSetBadge, 'saved set badge markup');
 assert(!editableSetBadge.includes('수정'), 'editable set badge should not show redundant edit text');
 assert(html.includes('onclick="openSavedLogEditor(${Number(set.sheetRow)})"'), 'saved set badge remains clickable');
 const names = ['getRoutineProgress','getRoutineDayNumber','normalizedVersionCycles','cycleForSplitLog','getSplitLogsSinceBaseline',
-    'isPerformedHistoryLog', 'baseProgressionLogs', 'nextChoiceTarget', 'isBodyweightExercise', 'uniformPerformedSession', 'clampTargetRepsFrontend', 'exerciseSessions','latestExerciseSessionLogs','groupExerciseLogsBySession',
-    'groupReplacementLogsByOriginal','getHistoryGroupsForExercise','calculateExerciseRecords',
+    'isPerformedHistoryLog', 'baseProgressionLogs', 'nextChoiceTarget', 'isBodyweightExercise', 'uniformPerformedSession', 'clampTargetRepsFrontend', 'canonicalExerciseNameFrontend','isDumbbellIsolationExerciseFrontend','progressionRepCeilingFrontend','isDumbbellExerciseName','exerciseSessions','latestExerciseSessionLogs','groupExerciseLogsBySession',
+    'groupReplacementLogsByOriginal','getHistoryGroupsForExercise','replacementSessionSlotMatch','calculateExerciseRecords',
     'buildHistoryPointFromGroup','buildExerciseHistoryPoints','formatHistoryDateLabel',
     'historyScopeValue','parseHistoryScope','chooseHistoryScopeValue','historyScopeLabel',
     'summarizeSessionLogs','setSucceededFrontend','exerciseWeightMeetsTargetFrontend',
@@ -128,5 +128,57 @@ const otherSplit={...oldSquat[0],exercise:'다른 분할',split:5};
 ctx.completedLogs=[otherSplit,oldWeek12,currentWeek1];
 setTwoDayProgress('ver.2','ver.1',1);
 assert.deepEqual(Array.from(ctx.getSplitLogsSinceBaseline(2),log=>log.exercise),['현재 버전']);
+
+// Frontend alias lookup: the 8 approved alias pairs merge in history, grip variants stay separate.
+setTwoDayProgress('ver.1','ver.2',0,'cycle-alias',[{id:'cycle-alias',version:'ver.1',startLogCount:0}]);
+const aliasPairs = [
+    ['바벨 로우 (Bent-over Row)', '바벨 로우'],
+    ['불가리안 스플릿 스쿼트 (BSS)', '불가리안 스플릿 스쿼트'],
+    ['랫 풀 다운', '랫 풀다운'],
+    ['오버헤드 프레스 (OHP - 바벨)', '오버헤드 프레스 (바벨)'],
+    ['백 스쿼트 (바벨)', '백 스쿼트'],
+    ['레그 프레스 (머신)', '레그 프레스'],
+    ['페이스 풀 (케이블)', '페이스 풀'],
+    ['암 풀 다운 (케이블)', '암 풀다운'],
+];
+for (const [alias, canonical] of aliasPairs) {
+    ctx.completedLogs = make(alias, 'Day 1', 50);
+    assert.equal(ctx.canonicalExerciseNameFrontend(alias), canonical, alias);
+    assert.equal(ctx.canonicalExerciseNameFrontend(canonical), canonical, canonical);
+    assert.equal(ctx.latestExerciseSessionLogs(canonical, 'Day 1').length, 3, alias);
+    assert.equal(ctx.latestExerciseSessionLogs(canonical, 'Day 1')[0].weight, 50, alias);
+    assert.equal(ctx.latestExerciseSessionLogs(alias, 'Day 1').length, 3, canonical);
+    assert.equal(ctx.getHistoryGroupsForExercise(canonical, 'Day 1').length, 1, alias);
+    assert.equal(ctx.calculateExerciseRecords(canonical, 'Day 1').bestWeight, '50kg', alias);
+    assert.equal(ctx.completedLogs[0].exercise, alias); // stored log names are untouched
+}
+// Mixed spellings of one exercise combine in a single history list.
+ctx.completedLogs = [
+    ...make('랫 풀 다운', 'Day 1', 45).map(log => ({...log, date: '2026-10-01'})),
+    ...make('랫 풀다운', 'Day 1', 50).map(log => ({...log, date: '2026-10-08'})),
+];
+assert.equal(ctx.getHistoryGroupsForExercise('랫 풀다운', 'Day 1').length, 2);
+assert.equal(ctx.buildExerciseHistoryPoints('랫 풀다운', 'Day 1').length, 2);
+assert.equal(ctx.calculateExerciseRecords('랫 풀다운', 'Day 1').bestWeight, '50kg');
+// Unlisted grip variants are never merged with the plain exercise.
+for (const [variant, plain] of [
+    ['랫 풀 다운 (와이드 그립)', '랫 풀다운'],
+    ['와이드 그립 랫 풀다운', '랫 풀다운'],
+    ['시티드 케이블 로우 (패러럴 그립)', '시티드 케이블 로우'],
+]) {
+    ctx.completedLogs = make(variant, 'Day 1', 40);
+    assert.equal(ctx.latestExerciseSessionLogs(plain, 'Day 1').length, 0, variant);
+    assert.equal(ctx.latestExerciseSessionLogs(variant, 'Day 1').length, 3, variant);
+    assert.equal(ctx.getHistoryGroupsForExercise(plain, 'Day 1').length, 0, variant);
+    assert.equal(ctx.getHistoryGroupsForExercise(variant, 'Day 1').length, 1, variant);
+}
+// Replacement slot lookup uses the same canonical alias names.
+ctx.completedLogs = [...make('바벨 로우', 'Day 3', 50).map(log => ({...log, submissionId: 'sub-alias'}))];
+ctx.replacementLogs = [{split: 2, week: 1, day: 'Day 3', date: '2026-10-01', exercise: '바벨 로우',
+    originalExercise: '랫 풀 다운', submissionId: 'sub-alias', bestWeight: 50, bestReps: 12,
+    summary: '50kg × 12'}];
+assert.equal(ctx.groupReplacementLogsByOriginal('랫 풀다운', 'Day 3').length, 1);
+assert.equal(ctx.replacementSessionSlotMatch(ctx.completedLogs, '랫 풀다운', '바벨 로우').match, true);
+console.log('frontend alias lookup merges approved pairs and keeps grip variants separate: PASS');
 
 console.log('version/day history isolation, exact names, baseline boundary, progression explanation, save state: PASS');

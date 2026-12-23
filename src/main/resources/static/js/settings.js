@@ -445,7 +445,8 @@
                 large_muscles: data.large_muscles || data.large || [],
                 small_muscles: data.small_muscles || data.small || [],
                 muscle_groups: data.muscle_groups || data.muscleGroups || {},
-                equipment_profiles: data.equipment_profiles || data.equipmentProfiles || {}
+                equipment_profiles: data.equipment_profiles || data.equipmentProfiles || {},
+                aliases: data.aliases || {}
             };
         }
 
@@ -547,7 +548,7 @@
                 exerciseDefinitions = normalizeExerciseDefinitionsPayload(data);
             } catch (err) {
                 console.error("운동 사전 로드 실패", err);
-                exerciseDefinitions = { large_muscles: [], small_muscles: [], muscle_groups: {}, equipment_profiles: {} };
+                exerciseDefinitions = { large_muscles: [], small_muscles: [], muscle_groups: {}, equipment_profiles: {}, aliases: {} };
             }
         }
 
