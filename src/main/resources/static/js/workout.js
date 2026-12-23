@@ -341,21 +341,6 @@
             return inferred;
         }
 
-        function formatProgressionReturnNote(ex) {
-            const suggestion = ex?.progressionReturnSuggestion;
-            const gapDays = parseInt(ex?.progressionGapDays ?? suggestion?.gapDays, 10);
-            if (!Number.isFinite(gapDays) || gapDays < 14 || !suggestion) return "";
-            const suggestedWeight = Number(suggestion.suggestedWeight);
-            if (!Number.isFinite(suggestedWeight)) return "";
-            if (isAssistedMachineExercise(ex.name)) {
-                if (!(suggestedWeight > 0)) {
-                    return `${gapDays}일 공백 · 복귀 시 사용할 보조중량을 직접 추가해 시작하세요.`;
-                }
-                return `${gapDays}일 공백 · 복귀 첫 세션은 이전 보조중량 유지 또는 보조중량 10% 증가 제안(${formatKg(suggestedWeight)}kg)`;
-            }
-            return `${gapDays}일 공백 · 복귀 첫 세션은 이전 중량 유지 또는 이전 중량의 90% 제안(${formatKg(suggestedWeight)}kg)`;
-        }
-
         function createExerciseCard(ex, exIdx) {
             ensureExerciseBaseSets(ex, exIdx);
             const card = document.createElement("div");
@@ -367,11 +352,6 @@
             const progressionWarning = ex.progressionWarning
                 ? `<span style="color:#ffcf40" title="${escapeHtml(ex.progressionWarning)}"> · 기준 확인 필요</span>`
                 : "";
-            const returnNote = formatProgressionReturnNote(ex);
-            const returnNoteHtml = returnNote
-                ? `<div class="progression-return-note" id="exercise-return-note-${exIdx}">${escapeHtml(returnNote)}</div>`
-                : "";
-
             card.innerHTML = `
                 <div class="exercise-title">
                     <div class="exercise-title-main">
@@ -387,7 +367,6 @@
                         <span id="exercise-rest-label-${exIdx}">${formatRestSeconds(getExerciseRestSeconds(ex))}</span>
                     </button>
                 </div>
-                ${returnNoteHtml}
                 <div class="sets-table" id="ex-${exIdx}">
                     <div class="set-row" style="font-weight:700; color:var(--text-main); border-bottom: 1px solid rgba(255, 255, 255, 0.08);">
                         <div class="set-no">#</div>

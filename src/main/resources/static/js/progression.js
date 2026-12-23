@@ -29,28 +29,6 @@
             return String(aliases[clean] ?? clean).trim();
         }
 
-        function isDumbbellIsolationExerciseFrontend(name) {
-            if (!isDumbbellExerciseName(name)) return false;
-            const clean = String(name || "").trim();
-            const small = exerciseDefinitions?.small_muscles || [];
-            return small.includes(clean) || small.includes(canonicalExerciseNameFrontend(clean));
-        }
-
-        // Mirrors app/progression.py rep_ceiling_extension / extended_rep_ceiling.
-        function progressionRepCeilingFrontend(name, weight, minReps, maxReps) {
-            const lo = parseInt(minReps, 10);
-            const hi = Math.max(parseInt(maxReps, 10) || 0, Number.isFinite(lo) ? lo : 0);
-            const current = parseFloat(weight) || 0;
-            if (current <= 0) return isAssistedMachineExercise(name) ? hi + 3 : hi;
-            if (!isDumbbellIsolationExerciseFrontend(name)) return hi;
-            const next = getProgressedWeightFrontend(name, current);
-            if (!(next > current)) return hi;
-            const ratio = (next - current) / current;
-            if (ratio > 0.25 + 1e-9) return hi + 6;
-            if (ratio >= 0.15 - 1e-9) return hi + 3;
-            return hi;
-        }
-
         function logSucceededFrontend(log, rpeTarget) {
             const targetRpe = parseFloat(rpeTarget ?? log.targetRpe) || 8.0;
             const rpe = parseFloat(log.rpe) || 0;
@@ -343,8 +321,7 @@
                 const targetWeight = isAssistedMachineExercise(name)
                     ? Math.min(...recordedTargetWeights)
                     : Math.max(...recordedTargetWeights);
-                const targetCeiling = progressionRepCeilingFrontend(name, targetWeight, minReps, maxReps);
-                const targetReps = clampTargetRepsFrontend(Math.max(minReps, ...targetLogs.map(log => parseInt(log.targetReps) || minReps)), minReps, targetCeiling);
+                const targetReps = clampTargetRepsFrontend(Math.max(minReps, ...targetLogs.map(log => parseInt(log.targetReps) || minReps)), minReps, maxReps);
                 const lastBaseLog = baseLogs[baseLogs.length - 1];
                 const lastWeight = Number(lastBaseLog?.weight);
                 const lastLungeWeight = name === "덤벨 워킹 런지" && Number.isFinite(lastWeight) && lastWeight > 0
@@ -365,19 +342,18 @@
                         ? Math.max(...performedWeights)
                         : Math.min(...performedWeights));
                     const performedReps = Math.min(...baseLogs.map(log => parseInt(log.reps) || 0));
-                    const ceiling = progressionRepCeilingFrontend(name, successfulWeight, minReps, maxReps);
-                    if (performedReps < ceiling) {
+                    if (performedReps < maxReps) {
                         nextWeight = successfulWeight;
-                        nextReps = clampTargetRepsFrontend(performedReps + 1, minReps, ceiling);
+                        nextReps = clampTargetRepsFrontend(performedReps + 1, minReps, maxReps);
                     } else {
                         const progressedWeight = getProgressedWeightFrontend(name, successfulWeight);
                         if (progressedWeight !== successfulWeight) {
                             nextWeight = progressedWeight;
                             nextReps = minReps;
                         } else {
-                            // 0kg assistance floor: hold the extended rep ceiling.
+                            // 0kg assistance floor: hold the routine's top rep target.
                             nextWeight = successfulWeight;
-                            nextReps = ceiling;
+                            nextReps = maxReps;
                         }
                     }
                 }

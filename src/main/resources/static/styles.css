@@ -1699,17 +1699,6 @@ textarea,
 .progression-switch[aria-checked="true"]::before { background: #347857; }
 .progression-switch[aria-checked="true"]::after { left: 22px; }
 .progression-switch:focus-visible { outline: 2px solid #8fb49d; border-radius: 8px; }
-.progression-return-note {
-    margin: 0 0 10px 11px;
-    padding: 6px 10px;
-    border-radius: 10px;
-    background: rgba(255, 207, 64, .10);
-    color: #ffd866;
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 1.5;
-}
-
 /* Frosted completion surface within the existing 48px touch target. */
 .set-row.checked {
     opacity: 1;

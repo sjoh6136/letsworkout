@@ -12,12 +12,6 @@ from .logs import *
 from .routines import *
 
 ASSISTED_MACHINE_EXERCISES = {"머신 딥스", "머신 풀업"}
-DUMBBELL_ISOLATION_JUMP_RATIO = 0.15
-DUMBBELL_ISOLATION_LARGE_JUMP_RATIO = 0.25
-DUMBBELL_ISOLATION_REP_EXTENSION = 3
-DUMBBELL_ISOLATION_LARGE_JUMP_REP_EXTENSION = 6
-ASSISTED_ZERO_REP_EXTENSION = 3
-SESSION_GAP_DAYS = 14
 
 
 def canonical_exercise_name(exercise_name):
@@ -29,93 +23,16 @@ def canonical_exercise_name(exercise_name):
     return str(aliases.get(name, name)).strip()
 
 
-def is_dumbbell_isolation_exercise(exercise_name):
-    if not is_dumbbell_exercise(exercise_name):
-        return False
-    definitions = load_exercise_definitions()
-    name = str(exercise_name or "").strip()
-    canonical = canonical_exercise_name(name)
-    small = definitions.get("small") or set()
-    return name in small or canonical in small
-
-
-def rep_ceiling_extension(exercise_name, weight, max_reps, gym):
-    """Reps added past the reps-range top when the load cannot step normally.
-
-    - Assisted machine at 0kg: assistance cannot go lower, so keep adding reps.
-    - Dumbbell isolation: the next dumbbell jump is >= 15% (+3 reps) and over
-      25% (+6 reps), so build reps before taking the big jump.
-    """
-    weight = as_float(weight)
-    if weight <= 0:
-        return ASSISTED_ZERO_REP_EXTENSION if is_assisted_machine_exercise(exercise_name) else 0
-    if not is_dumbbell_isolation_exercise(exercise_name):
-        return 0
-    next_weight = progression_target_weight(exercise_name, weight, gym or {})
-    if next_weight <= weight:
-        return 0
-    ratio = (next_weight - weight) / weight
-    if ratio > DUMBBELL_ISOLATION_LARGE_JUMP_RATIO + 1e-9:
-        return DUMBBELL_ISOLATION_LARGE_JUMP_REP_EXTENSION
-    if ratio >= DUMBBELL_ISOLATION_JUMP_RATIO - 1e-9:
-        return DUMBBELL_ISOLATION_REP_EXTENSION
-    return 0
-
-
-def extended_rep_ceiling(exercise_name, weight, min_reps, max_reps, gym=None):
-    """Upper rep target allowed at this load; shared by targets, choices and saves."""
-    lo = as_int(min_reps)
-    hi = max(as_int(max_reps), lo)
-    return hi + rep_ceiling_extension(exercise_name, weight, hi, gym or {})
-
-
 def next_progression_after_success(exercise_name, weight, reps, min_reps, max_reps, gym):
-    """Double progression with a dumbbell-isolation jump guard.
-
-    Returns (next_weight, next_reps, extended_ceiling, jump_percent).
-    """
+    """Double progression that never leaves the routine's prescribed rep range."""
     weight = as_float(weight)
-    extension = rep_ceiling_extension(exercise_name, weight, max_reps, gym)
-    extended = max_reps + extension if extension else None
-    ceiling = extended or max_reps
     candidate = progression_target_weight(exercise_name, weight, gym)
-    jump_percent = (round((candidate - weight) / weight * 100)
-                    if weight > 0 and candidate > weight else None)
-    if reps < ceiling:
-        return weight, clamp_target_reps(reps + 1, min_reps, ceiling), extended, jump_percent
+    if reps < max_reps:
+        return weight, clamp_target_reps(reps + 1, min_reps, max_reps)
     if candidate == weight:
-        # No lighter assistance step exists (0kg floor): hold the extended ceiling.
-        return weight, clamp_target_reps(ceiling, min_reps, ceiling), extended, jump_percent
-    return candidate, min_reps, extended, jump_percent
-
-
-def session_gap_days(previous, as_of=None):
-    if not previous:
-        return None
-    dates = []
-    for log in previous:
-        raw = str((log or {}).get("date") or "")[:10]
-        try:
-            dates.append(datetime.strptime(raw, "%Y-%m-%d").date())
-        except ValueError:
-            continue
-    if not dates:
-        return None
-    try:
-        today = datetime.strptime(str(as_of or today_iso())[:10], "%Y-%m-%d").date()
-    except ValueError:
-        return None
-    days = (today - max(dates)).days
-    return days if days >= 0 else None
-
-
-def return_weight_suggestion(exercise_name, previous_weight, gym):
-    """A proposed easier return-session weight; never applied automatically."""
-    weight = as_float(previous_weight)
-    if weight <= 0:
-        return 0.0
-    raw = weight * 1.1 if is_assisted_machine_exercise(exercise_name) else weight * 0.9
-    return resolve_equipment_weight(exercise_name, raw, gym or {})[0]
+        # Assistance cannot decrease below 0kg; retain the top prescribed reps.
+        return weight, max_reps
+    return candidate, min_reps
 
 
 def parse_reps_range(reps_range):
@@ -315,8 +232,7 @@ def progression_session_succeeded(ex, previous, gym=None):
     lo, hi = parse_reps_range(ex.get("repsRange"))
     weights = [as_float(log.get("targetWeight"), as_float(log.get("weight"))) for log in base_logs]
     weight = min(weights) if is_assisted_machine_exercise(ex.get("name")) else max(weights)
-    ceiling = extended_rep_ceiling(ex.get("name"), weight, lo, hi, gym)
-    reps = clamp_target_reps(max([lo] + [as_int(log.get("targetReps"), lo) for log in base_logs]), lo, ceiling)
+    reps = clamp_target_reps(max([lo] + [as_int(log.get("targetReps"), lo) for log in base_logs]), lo, hi)
     return all(str(log.get("status", "")).upper() != "FAIL" and log_checked(log)
                and as_int(log.get("reps")) >= reps
                and weight_meets_target({**log, "exercise": ex.get("name"), "targetWeight": weight})
@@ -335,18 +251,16 @@ def next_progression_sets(ex, previous, gym):
     if choice:
         weight = choice["weight"]
         choice_reps = as_int(choice["reps"])
-        ceiling = extended_rep_ceiling(ex.get("name"), weight, min_reps, max_reps, gym)
-        range_adjusted = choice_reps < min_reps or choice_reps > ceiling
-        reps = clamp_target_reps(choice_reps, min_reps, ceiling)
+        range_adjusted = choice_reps < min_reps or choice_reps > max_reps
+        reps = clamp_target_reps(choice_reps, min_reps, max_reps)
         succeeded = choice_succeeded(choice, previous, weight_meets_target)
         reason = "다음 루틴 반영 OFF 또는 기준 미달 · RPE 초과 → 목표 유지"
         return_basis = choice["weight"]
         if succeeded and not range_adjusted:
-            weight, reps, extended, jump_percent = next_progression_after_success(
+            weight, reps = next_progression_after_success(
                 ex.get("name"), choice["weight"], reps, min_reps, max_reps, gym)
             reason = _progression_reason(
-                ex.get("name"), as_int(choice["reps"]), choice["weight"], weight,
-                extended, max_reps, jump_percent)
+                ex.get("name"), as_int(choice["reps"]), choice["weight"], weight, max_reps)
         elif ex.get("name") == "덤벨 워킹 런지" and base_logs:
             last_actual_weight = as_float(base_logs[-1].get("weight"))
             if math.isfinite(last_actual_weight) and last_actual_weight > 0:
@@ -360,10 +274,9 @@ def next_progression_sets(ex, previous, gym):
     target_weight = (
         min(recorded_target_weights) if assisted else max(recorded_target_weights)
     ) if recorded_target_weights else as_float(ex.get("defaultWeight"))
-    target_ceiling = extended_rep_ceiling(ex.get("name"), target_weight, min_reps, max_reps, gym)
     target_reps = clamp_target_reps(max(
         [min_reps] + [as_int(log.get("targetReps"), min_reps) for log in target_source]
-    ), min_reps, target_ceiling)
+    ), min_reps, max_reps)
     # Walking lunges use the dumbbell actually available in the last set.
     last_lunge_weight = 0.0
     if ex.get("name") == "덤벨 워킹 런지" and base_logs:
@@ -379,11 +292,10 @@ def next_progression_sets(ex, previous, gym):
         performed_weights = [as_float(log.get("weight")) for log in base_logs]
         successful_weight = last_lunge_weight or (max(performed_weights) if assisted else min(performed_weights))
         return_basis = successful_weight
-        next_weight, next_reps, extended, jump_percent = next_progression_after_success(
+        next_weight, next_reps = next_progression_after_success(
             ex.get("name"), successful_weight, performed_reps, min_reps, max_reps, gym)
         reason = _progression_reason(
-            ex.get("name"), performed_reps, successful_weight, next_weight,
-            extended, max_reps, jump_percent)
+            ex.get("name"), performed_reps, successful_weight, next_weight, max_reps)
     else:
         next_weight = last_lunge_weight or target_weight
         next_reps = target_reps
@@ -391,60 +303,23 @@ def next_progression_sets(ex, previous, gym):
                                 reason, previous, return_basis, gym)
 
 
-def _progression_reason(exercise_name, achieved_reps, previous_weight, next_weight,
-                        extended, max_reps, jump_percent):
+def _progression_reason(exercise_name, achieved_reps, previous_weight, next_weight, max_reps):
     assisted = is_assisted_machine_exercise(exercise_name)
     if next_weight != previous_weight:
         verb = "보조 감소" if assisted else "증량"
-        if extended and achieved_reps >= extended:
-            return (f"반복 상한 {extended}회 달성 · RPE 기준 충족 "
-                    f"→ {verb} {format_weight(previous_weight)}→{format_weight(next_weight)}kg")
         return (f"전 세트 {achieved_reps}회 달성 · RPE 기준 충족 "
                 f"→ {verb} {format_weight(previous_weight)}→{format_weight(next_weight)}kg")
-    if extended:
-        if as_float(previous_weight) <= 0 and assisted:
-            if achieved_reps >= extended:
-                return (f"반복 상한 {extended}회 달성 · RPE 기준 충족 · 보조 0kg 하한 "
-                        f"→ 0kg 유지, 반복 상한 {extended}회 유지")
-            return (f"전 세트 {achieved_reps}회 달성 · RPE 기준 충족 · 보조 0kg 하한 "
-                    f"→ 0kg 유지, 반복 상한 {max_reps}→{extended}회")
-        return (f"전 세트 {achieved_reps}회 달성 · RPE 기준 충족 · 덤벨 간격 +{jump_percent}% "
-                f"→ {format_weight(next_weight)}kg 유지, 반복 상한 {max_reps}→{extended}회")
+    if assisted and as_float(previous_weight) <= 0 and achieved_reps >= max_reps:
+        return (f"전 세트 {achieved_reps}회 달성 · RPE 기준 충족 · 보조 0kg 하한 "
+                f"→ 0kg 유지, 루틴 상한 {max_reps}회 유지")
     return f"전 세트 {achieved_reps}회 달성 · RPE 기준 충족 → 반복 +1"
 
 
 def _progression_targets(ex, weight, reps, rpe_target, required_count, reason,
                          previous, return_basis, gym):
-    gap_days = session_gap_days(previous, today_iso())
-    extra = {}
-    if gap_days is not None and gap_days >= SESSION_GAP_DAYS:
-        suggested = return_weight_suggestion(ex.get("name"), return_basis, gym)
-        if is_assisted_machine_exercise(ex.get("name")):
-            if as_float(return_basis) > 0:
-                reason = (f"{gap_days}일 공백 → 복귀 첫 세션은 이전 보조중량 유지 또는 "
-                          f"보조중량 10% 증가 제안"
-                          f"({format_weight(return_basis)}→{format_weight(suggested)}kg) · {reason}")
-                message = "14일 이상 공백 → 복귀 첫 세션은 이전 보조중량 유지 또는 보조중량 10% 증가를 제안합니다."
-            else:
-                # 0kg assistance has no weight step to suggest: ask for an added assistance weight.
-                direct = f"{gap_days}일 공백 · 복귀 시 사용할 보조중량을 직접 추가해 시작하세요."
-                reason = f"{direct} · {reason}"
-                message = direct
-        else:
-            reason = (f"{gap_days}일 공백 → 복귀 첫 세션은 이전 무게 유지 또는 "
-                      f"이전 중량의 90% 제안({format_weight(suggested)}kg) · {reason}")
-            message = "14일 이상 공백 → 복귀 첫 세션은 이전 무게 유지 또는 이전 중량의 90%를 제안합니다."
-        extra = {
-            "progressionGapDays": gap_days,
-            "progressionReturnSuggestion": {
-                "gapDays": gap_days,
-                "suggestedWeight": suggested,
-                "message": message,
-            },
-        }
     return [dict(setNo=set_no, weight=weight, reps=reps,
                  targetWeight=weight, targetReps=reps, rpe=rpe_target,
-                 progressionReason=reason, **extra)
+                 progressionReason=reason)
             for set_no in range(1, required_count + 1)]
 
 
@@ -553,10 +428,6 @@ def apply_progression(routines, state, progress=None):
                     target_weight = ex["progressionSets"][0]["targetWeight"]
                     target_reps = ex["progressionSets"][0]["targetReps"]
                     ex["progressionReason"] = ex["progressionSets"][0].get("progressionReason", "")
-                    if "progressionGapDays" in ex["progressionSets"][0]:
-                        ex["progressionGapDays"] = ex["progressionSets"][0]["progressionGapDays"]
-                        ex["progressionReturnSuggestion"] = ex["progressionSets"][0]["progressionReturnSuggestion"]
-
                     ex["previousLog"] = {
                         "date": previous_sorted[0].get("date"),
                         "weight": prev_last.get("weight"),

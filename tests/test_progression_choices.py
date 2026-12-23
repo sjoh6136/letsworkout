@@ -211,7 +211,7 @@ class ChoicesTests(unittest.TestCase):
         self.assertTrue(result["duplicate"])
         self.assertEqual(len(state["logs"]), 3)
 
-    def test_finish_handler_accepts_extended_dumbbell_rep_choice(self):
+    def test_finish_handler_rejects_dumbbell_reps_above_routine_range(self):
         names = {"finish_with_progression_choices", "make_submission_record", "remember_submission",
                  "state_has_submission", "evaluate_and_update", "format_weight", "duplicate_finish_response"}
         store = FakeStore()
@@ -226,7 +226,7 @@ class ChoicesTests(unittest.TestCase):
         exec(compile(ast.Module(body=[n for n in SOURCE.body if isinstance(n, ast.FunctionDef)
                                      and n.name in names], type_ignores=[]), "finish", "exec"), ns)
         ex = dict(name="덤벨 컬", sets=3, repsRange="8-12", rpeTarget=8)
-        for reps, accepted in ((14, True), (16, False)):
+        for reps, accepted in ((12, True), (13, False), (16, False)):
             choice = dict(mode="on", originalWeight=8, originalReps=8, weight=8, reps=reps)
             logs = [dict(username="alice", date="2026-10-29", split=2, week=1, day="Day 2",
                          exercise="덤벨 컬", setNo=i, weight=8, reps=reps, rpe=8, completed=True,
@@ -241,7 +241,7 @@ class ChoicesTests(unittest.TestCase):
                 self.assertEqual(result["status"], "SUCCESS")
             else:
                 self.assertEqual(result[1], 400)
-                self.assertIn("8–15회", result[0]["error"])
+                self.assertIn("8–12회", result[0]["error"])
     def finish_namespace(self, store):
         names = {"finish_with_progression_choices", "make_submission_record", "remember_submission",
                  "state_has_submission", "evaluate_and_update", "format_weight", "duplicate_finish_response"}
@@ -275,7 +275,7 @@ class ChoicesTests(unittest.TestCase):
             args = (body, state, logs, [], {"덤벨 컬": ex}, {"2": []}, "alice", "", time.perf_counter())
             return state, ns["finish_with_progression_choices"](*args)
 
-        # 14kg drops the extended ceiling back to 12 reps, so a stale 14kg x 15 choice fails.
+        # A stale out-of-range baseline fails regardless of the selected dumbbell weight.
         _, rejected = attempt("session-locked-stale", 15, 15)
         self.assertEqual(rejected[1], 400)
         self.assertIn("10–12회", rejected[0]["error"])
@@ -307,7 +307,7 @@ class ChoicesTests(unittest.TestCase):
             args = (body, state, logs, [], {"머신 풀업": ex}, {"2": []}, "alice", "", time.perf_counter())
             return state, ns["finish_with_progression_choices"](*args)
 
-        # Adding assistance (0 -> 5kg) removes the 0kg rep extension: 15 reps is rejected.
+        # A stale out-of-range assistance baseline is rejected.
         _, rejected = attempt("session-assist-stale", 15, 15)
         self.assertEqual(rejected[1], 400)
         self.assertIn("8–12회", rejected[0]["error"])

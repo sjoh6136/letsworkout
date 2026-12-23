@@ -27,8 +27,7 @@ function describeProgression(ex, dayId) {
     const [minReps, maxReps] = parseRepsRangeFrontend(ex.repsRange);
     const weights = previous.map(log => Number(log.targetWeight ?? log.weight) || 0);
     const weight = isAssistedMachineExercise(ex.name) ? Math.min(...weights) : Math.max(...weights);
-    const ceiling = progressionRepCeilingFrontend(ex.name, weight, minReps, maxReps);
-    const reps = clampTargetRepsFrontend(Math.max(minReps, ...previous.map(log => parseInt(log.targetReps) || minReps)), minReps, ceiling);
+    const reps = clampTargetRepsFrontend(Math.max(minReps, ...previous.map(log => parseInt(log.targetReps) || minReps)), minReps, maxReps);
     const rpe = Number(ex.rpeTarget) || 8;
     const failures = previous.filter(log => !setSucceededFrontend({
         exercise: ex.name, completed: String(log.status || "").toUpperCase() === "SUCCESS",
@@ -50,13 +49,13 @@ function describeProgression(ex, dayId) {
             : `${detail} → 모든 세트에 이전 공통 목표 유지`;
     } else if (performedReps < minReps) {
         reason = `실제 수행 기준 → 반복 범위 하단 ${minReps}회부터 다시 시작`;
-    } else if (performedReps < ceiling) {
+    } else if (performedReps < maxReps) {
         reason = useLastLungeWeight
             ? `모든 세트 성공 → 마지막 실제 중량 ${formatKg(lastWeight)}kg 기준, 목표 1회 증가`
             : "모든 세트 성공 → 모든 세트에서 수행한 중량 기준, 목표 1회 증가";
     } else {
         reason = isAssistedMachineExercise(ex.name)
-            ? (weight <= 0 ? `보조 0kg 하한 → 반복 상한 ${ceiling}회 유지`
+            ? (weight <= 0 ? `보조 0kg 하한 → 루틴 상한 ${maxReps}회 유지`
                 : `최대 반복으로 모든 세트 성공 → 보조중량 감소, ${minReps}회부터 시작`)
             : `최대 반복으로 모든 세트 성공 → 중량 증가, ${minReps}회부터 시작`;
     }

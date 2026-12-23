@@ -1,9 +1,8 @@
         function originalProgressionBasis(ex) {
             const [lo, hi] = parseRepsRangeFrontend(ex.repsRange);
             const originalWeight = getTargetWeightForExercise(ex);
-            const ceiling = progressionRepCeilingFrontend(ex.name, originalWeight, lo, hi);
             return {originalWeight,
-                originalReps: clampTargetRepsFrontend(ex.targetReps, lo, ceiling)};
+                originalReps: clampTargetRepsFrontend(ex.targetReps, lo, hi)};
         }
 
         function paintProgressionChoice(exIdx, ex, element = null) {
@@ -65,23 +64,21 @@
                     delete ex.progressionSelection;
                 } else {
                     const [lo, hi] = parseRepsRangeFrontend(ex.repsRange);
-                    const ceiling = progressionRepCeilingFrontend(ex.name, weight, lo, hi);
                     const harder = isAssistedMachineExercise(ex.name)
                         ? weight < basis.originalWeight : weight > basis.originalWeight;
                     const easier = isAssistedMachineExercise(ex.name)
                         ? weight > basis.originalWeight : weight < basis.originalWeight;
-                    choice = {...basis, weight, reps: clampTargetRepsFrontend(reps, lo, ceiling),
+                    choice = {...basis, weight, reps: clampTargetRepsFrontend(reps, lo, hi),
                         mode: harder || (!easier && reps > basis.originalReps) ? "on" : "off", sourceSetNo,
                         manualLocked: false, locked: hasCheckedBaseProgressionSet(exIdx, ex)};
                     ex.progressionSelection = choice;
                 }
             } else if (field === "weight") {
-                // Keep the user's switch choice, but follow weight edits and re-clamp the
-                // rep baseline to the extended ceiling that applies at the new weight.
+                // Keep the user's switch choice, but follow weight edits while preserving
+                // the routine's prescribed repetition range.
                 const [lo, hi] = parseRepsRangeFrontend(ex.repsRange);
-                const ceiling = progressionRepCeilingFrontend(ex.name, weight, lo, hi);
                 choice.weight = weight;
-                choice.reps = clampTargetRepsFrontend(choice.reps, lo, ceiling);
+                choice.reps = clampTargetRepsFrontend(choice.reps, lo, hi);
                 choice.sourceSetNo = sourceSetNo;
             }
             paintProgressionChoice(exIdx, ex);
@@ -140,9 +137,8 @@
             const rawReps = prompt(`공통 목표 횟수 (${lo}–${hi}회)`, String(choice.reps));
             if (rawReps === null) return;
             const weight = Number(rawWeight), reps = Number(rawReps);
-            const ceiling = progressionRepCeilingFrontend(ex.name, weight, lo, hi);
             if (!rawWeight.trim() || !Number.isFinite(weight) || weight < 0
-                    || !Number.isInteger(reps) || reps < lo || reps > ceiling) {
+                    || !Number.isInteger(reps) || reps < lo || reps > hi) {
                 alert("유효한 무게와 반복 범위 안의 횟수를 입력해주세요.");
                 return;
             }
@@ -189,9 +185,8 @@
                 const weight = weights.length
                     ? (isAssistedMachineExercise(ex.name) ? Math.min(...weights) : Math.max(...weights))
                     : getTargetWeightForExercise(ex);
-                const ceiling = progressionRepCeilingFrontend(ex.name, weight, lo, hi);
                 const reps = clampTargetRepsFrontend(Math.max(lo,
-                    ...targetLogs.map(log => parseInt(log.targetReps, 10) || lo)), lo, ceiling);
+                    ...targetLogs.map(log => parseInt(log.targetReps, 10) || lo)), lo, hi);
                 return {weight, reps, success: false, warning: "과부하 기준 연결 확인 필요"};
             }
             const firstChoice = (previous || []).find(log => log.progressionChoice)?.progressionChoice;
@@ -200,9 +195,8 @@
             const baseLogs = baseProgressionLogs(previous, requiredSets);
             const [lo, hi] = parseRepsRangeFrontend(ex.repsRange);
             const choiceReps = parseInt(firstChoice.reps, 10);
-            const ceiling = progressionRepCeilingFrontend(ex.name, firstChoice.weight, lo, hi);
-            const rangeAdjusted = !Number.isFinite(choiceReps) || choiceReps < lo || choiceReps > ceiling;
-            let weight = firstChoice.weight, reps = clampTargetRepsFrontend(choiceReps, lo, ceiling);
+            const rangeAdjusted = !Number.isFinite(choiceReps) || choiceReps < lo || choiceReps > hi;
+            let weight = firstChoice.weight, reps = clampTargetRepsFrontend(choiceReps, lo, hi);
             const matchingChoice = baseLogs.length === requiredSets
                 && baseLogs.every(log => JSON.stringify(log.progressionChoice) === JSON.stringify(firstChoice));
             const success = matchingChoice && firstChoice.mode !== "off"
@@ -211,14 +205,14 @@
                     && Number(log.reps) >= firstChoice.reps
                     && exerciseWeightMeetsTargetFrontend(ex.name, log.weight, firstChoice.weight));
             if (success && !rangeAdjusted) {
-                if (reps < ceiling) reps++;
+                if (reps < hi) reps++;
                 else {
                     const progressedWeight = getProgressedWeightFrontend(ex.name, weight);
                     if (progressedWeight !== weight) {
                         weight = progressedWeight;
                         reps = lo;
                     } else {
-                        reps = ceiling; // 0kg assistance floor: hold the extended ceiling.
+                        reps = hi; // 0kg assistance floor: hold the routine's top reps.
                     }
                 }
             } else if (ex.name === "덤벨 워킹 런지" && baseLogs.length === requiredSets) {

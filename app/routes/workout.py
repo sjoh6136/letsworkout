@@ -115,12 +115,10 @@ def finish_with_progression_choices(body, state, logs, replacements, definitions
             requested_version = str(body.get("routineVersion") or "").strip()
             if requested_version and requested_version != routine_version:
                 raise ValueError("운동을 시작한 프로그램 버전을 확인할 수 없습니다. 홈에서 다시 시작해주세요.")
-        gym = active_gym(state)
         for name, choice in choices.items():
             lo, hi = parse_reps_range(definitions.get(name, {}).get("repsRange"))
-            ceiling = extended_rep_ceiling(name, choice["weight"], lo, hi, gym)
-            if not lo <= choice["reps"] <= ceiling:
-                raise ValueError(f"{name}: 새 기준은 {lo}–{ceiling}회 범위로 입력해주세요.")
+            if not lo <= choice["reps"] <= hi:
+                raise ValueError(f"{name}: 새 기준은 {lo}–{hi}회 범위로 입력해주세요.")
             choice["routineVersion"] = routine_version
             choice["cycleId"] = cycle_id
         for log in logs:

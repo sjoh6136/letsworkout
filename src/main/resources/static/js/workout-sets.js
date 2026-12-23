@@ -63,11 +63,10 @@
             const planned = ex.progressionSets?.find(set => set.setNo === setNo);
             const targetWeight = copiedValues.targetWeight ?? copiedValues.weight ?? planned?.targetWeight ?? getTargetWeightForExercise(ex);
             const [minReps, maxReps] = parseRepsRangeFrontend(ex.repsRange);
-            const repCeiling = progressionRepCeilingFrontend(ex.name, targetWeight, minReps, maxReps);
-            const targetReps = clampTargetRepsFrontend(copiedValues.targetReps ?? copiedValues.reps ?? planned?.targetReps ?? ex.targetReps, minReps, repCeiling);
+            const targetReps = clampTargetRepsFrontend(copiedValues.targetReps ?? copiedValues.reps ?? planned?.targetReps ?? ex.targetReps, minReps, maxReps);
             const targetRpe = ex.rpeTarget;
             const inputWeight = copiedValues.weight ?? planned?.weight ?? targetWeight;
-            const inputReps = copiedValues.reps ?? clampTargetRepsFrontend(planned?.reps ?? targetReps, minReps, repCeiling);
+            const inputReps = copiedValues.reps ?? clampTargetRepsFrontend(planned?.reps ?? targetReps, minReps, maxReps);
             const inputRpe = copiedValues.rpe ?? planned?.rpe ?? targetRpe;
             row.dataset.targetWeight = targetWeight;
             row.dataset.targetReps = targetReps;

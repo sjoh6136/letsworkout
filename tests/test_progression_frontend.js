@@ -7,8 +7,7 @@ const names = ['normalizedVersionCycles', 'cycleForSplitLog', 'baseProgressionLo
     'isBarbellExerciseName', 'getExerciseIncrementFrontend', 'isAssistedMachineExercise',
     'exerciseWeightMeetsTargetFrontend', 'getProgressedWeightFrontend', 'setSucceededFrontend',
     'logSucceededFrontend', 'parseRepsRangeFrontend', 'clampTargetRepsFrontend',
-    'canonicalExerciseNameFrontend', 'isDumbbellIsolationExerciseFrontend',
-    'progressionRepCeilingFrontend',
+    'canonicalExerciseNameFrontend',
     'roundToStep', 'resolveEquipmentWeightFrontend', 'buildReplacementExercise', 'createSetRow',
     'propagateSetValueToFutureUncheckedRows', 'handleSetValueChange', 'applyDraftRows'];
 const functions = names.map(name => {
@@ -137,6 +136,12 @@ console.log('successful performed weights and failed target retries: PASS');
 
 const lunge = {name:'덤벨 워킹 런지',sets:3,repsRange:'10-12',rpeTarget:8};
 gym.dumbbellInterval = 2;
+const lateral = {name:'덤벨 사이드 레터럴 레이즈',sets:3,repsRange:'10-12',rpeTarget:8};
+ctx.logs = [1,2,3].map(setNo=>({exercise:lateral.name,setNo,weight:2,targetWeight:2,
+    reps:12,targetReps:12,rpe:8,status:'SUCCESS',completed:true}));
+result = ctx.buildReplacementExercise(lateral.name,lateral);
+assert.equal(result.targetWeight,4);
+assert.equal(result.targetReps,10);
 ctx.logs = [10,8,7].map((reps,i)=>({exercise:lunge.name,setNo:i+1,
     weight:i===0?27.5:25,targetWeight:26,reps,targetReps:10,rpe:8,status:'FAIL'}));
 result = ctx.buildReplacementExercise(lunge.name,lunge);
@@ -195,14 +200,18 @@ assert.equal(boundedRow.dataset.targetReps,12);
 assert(boundedRow.innerHTML.includes('reps-input" value="12"'));
 const actualRow = ctx.createSetRow(staleRange,0,1,{reps:10}).children[1];
 assert(actualRow.innerHTML.includes('reps-input" value="10"'));
+const overRange = {...fly,targetReps:20,progressionSets:[{setNo:1,reps:20,targetReps:20,weight:20,targetWeight:20}]};
+const cappedRow = ctx.createSetRow(overRange,0,1).children[1];
+assert.equal(cappedRow.dataset.targetReps,15);
+assert(cappedRow.innerHTML.includes('reps-input" value="15"'));
 
 for (const name of [pull.name,'머신 풀업','머신 딥스']) {
     const assisted=name!==pull.name;
     ctx.logs=[1,2,3].map(setNo=>({exercise:name,setNo,weight:0,reps:8,targetWeight:65,targetReps:8,rpe:8,status:'FAIL',completed:true}));
     const target=ctx.buildReplacementExercise(name,{...pull,name});
     assert.equal(target.targetWeight,assisted?0:65);
-    // 0kg assistance cannot go lower: the 6-8 rep ceiling extends to 11 and adds a rep.
-    assert.equal(target.targetReps,assisted?9:8);
+    // 0kg assistance cannot go lower, so keep the routine's 6-8 rep ceiling.
+    assert.equal(target.targetReps,8);
 }
 ctx.logs=[1,2,3].map(setNo=>({exercise:pull.name,setNo,weight:65,reps:6,targetWeight:65,targetReps:6,rpe:8,status:'SUCCESS'}));
 Object.assign(ctx.logs[2],{rpe:0,status:'FAIL'});

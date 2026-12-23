@@ -19,7 +19,7 @@ for(const name of ['originalProgressionBasis','paintProgressionChoice','progress
     'recordProgressionEdit','propagateSetValueToFutureUncheckedRows','handleSetValueInput',
     'reconcileUnlockedProgressionChoice','syncProgressionChoicesFromDom','toggleProgressionChoice',
     'editProgressionBasis','collectProgressionChoices','baseProgressionLogs','nextChoiceTarget','toggleSet',
-    'canonicalExerciseNameFrontend','isDumbbellIsolationExerciseFrontend','progressionRepCeilingFrontend',
+    'canonicalExerciseNameFrontend',
     'getExerciseEquipmentProfile','normalizeExerciseText','isDumbbellExerciseName']){
     const start=html.indexOf(`        function ${name}(`);
     assert(start>=0,name);

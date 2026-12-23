@@ -9,7 +9,7 @@ assert(editableSetBadge, 'saved set badge markup');
 assert(!editableSetBadge.includes('수정'), 'editable set badge should not show redundant edit text');
 assert(html.includes('onclick="openSavedLogEditor(${Number(set.sheetRow)})"'), 'saved set badge remains clickable');
 const names = ['getRoutineProgress','getRoutineDayNumber','normalizedVersionCycles','cycleForSplitLog','getSplitLogsSinceBaseline',
-    'isPerformedHistoryLog', 'baseProgressionLogs', 'nextChoiceTarget', 'isBodyweightExercise', 'uniformPerformedSession', 'clampTargetRepsFrontend', 'canonicalExerciseNameFrontend','isDumbbellIsolationExerciseFrontend','progressionRepCeilingFrontend','isDumbbellExerciseName','exerciseSessions','latestExerciseSessionLogs','groupExerciseLogsBySession',
+    'isPerformedHistoryLog', 'baseProgressionLogs', 'nextChoiceTarget', 'isBodyweightExercise', 'uniformPerformedSession', 'clampTargetRepsFrontend', 'canonicalExerciseNameFrontend','isDumbbellExerciseName','exerciseSessions','latestExerciseSessionLogs','groupExerciseLogsBySession',
     'groupReplacementLogsByOriginal','getHistoryGroupsForExercise','replacementSessionSlotMatch','calculateExerciseRecords',
     'buildHistoryPointFromGroup','buildExerciseHistoryPoints','formatHistoryDateLabel',
     'historyScopeValue','parseHistoryScope','chooseHistoryScopeValue','historyScopeLabel',
