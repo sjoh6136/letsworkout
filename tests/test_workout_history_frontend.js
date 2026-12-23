@@ -66,6 +66,10 @@ assert.equal(ctx.calculateExerciseRecords('검증 종목','Day 1').bestWeight,'1
 const ex={name:'힙 어브덕션',sets:3,repsRange:'12-15',rpeTarget:8};
 ctx.completedLogs=make(ex.name,'Day 3',97.5);
 assert(ctx.describeProgression(ex,'Day 3').includes('목표 1회 증가'));
+const fullReason='전 세트 12회 달성 · RPE 기준 충족 → 반복 +1';
+const reasonDescription=ctx.describeProgression({...ex,progressionReason:fullReason},'Day 3');
+assert(reasonDescription.startsWith(fullReason));
+assert.equal(reasonDescription.split(fullReason).length-1,1);
 ctx.completedLogs[2].reps=5;
 assert(ctx.describeProgression(ex,'Day 3').includes('3세트 목표 미달'));
 assert(ctx.describeProgression(ex,'Day 1').includes('이전 기록 없음'));
